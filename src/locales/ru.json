@@ -135,6 +135,17 @@
     "bold": "Жирный (Ctrl+B)",
     "italic": "Курсив (Ctrl+I)",
     "inlineCode": "Inline-код",
+    "textColor": "Цвет текста",
+    "colorDefault": "По умолчанию",
+    "colors": {
+      "red": "Красный",
+      "orange": "Оранжевый",
+      "yellow": "Жёлтый",
+      "green": "Зелёный",
+      "blue": "Синий",
+      "purple": "Фиолетовый",
+      "gray": "Серый"
+    },
     "bulletList": "Маркированный список",
     "orderedList": "Нумерованный список",
     "taskList": "Список задач",

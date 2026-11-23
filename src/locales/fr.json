@@ -135,6 +135,17 @@
     "bold": "Gras (Ctrl+B)",
     "italic": "Italique (Ctrl+I)",
     "inlineCode": "Code en ligne",
+    "textColor": "Couleur du texte",
+    "colorDefault": "Par défaut",
+    "colors": {
+      "red": "Rouge",
+      "orange": "Orange",
+      "yellow": "Jaune",
+      "green": "Vert",
+      "blue": "Bleu",
+      "purple": "Violet",
+      "gray": "Gris"
+    },
     "bulletList": "Liste à puces",
     "orderedList": "Liste numérotée",
     "taskList": "Liste de tâches",

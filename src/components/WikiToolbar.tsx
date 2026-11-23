@@ -1,5 +1,8 @@
+import { useEffect, useRef, useState } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import {
+  Baseline,
+  Ban,
   Bold,
   Italic,
   Code,
@@ -15,8 +18,10 @@ import {
   Minus,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useEscape } from "../hooks/useEscape";
+import { WIKI_TEXT_COLORS, wikiColorCss, type WikiTextColor } from "../lib/wikiTextColor";
 
-// Тулбар редактора wiki: заголовки, начертание, списки, блок кода, отмена/повтор.
+// Тулбар редактора wiki: заголовки, начертание, цвет текста, списки, блок кода, отмена/повтор.
 // Подсветка кнопок — через useEditorState: TipTap 3 не перерисовывает
 // компонент на каждую транзакцию, перерисовывается только тулбар.
 
@@ -76,6 +81,7 @@ export function WikiToolbar({ editor }: WikiToolbarProps) {
       >
         <Code size={13} />
       </ToolbarButton>
+      <TextColorPicker editor={editor} current={active.color} />
 
       <Divider />
 
@@ -149,7 +155,95 @@ function activeMarks(editor: Editor) {
     orderedList: editor.isActive("orderedList"),
     taskList: editor.isActive("taskList"),
     codeBlock: editor.isActive("codeBlock"),
+    color: (editor.getAttributes("textStyle").color ?? null) as WikiTextColor | null,
   };
+}
+
+interface TextColorPickerProps {
+  editor: Editor;
+  current: WikiTextColor | null;
+}
+
+/** Кнопка «Цвет текста»: полоска под буквой — цвет выделения, по клику — палитра */
+function TextColorPicker({ editor, current }: TextColorPickerProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEscape(() => setOpen(false), open);
+
+  // Клик мимо палитры — закрыть
+  useEffect(() => {
+    if (!open) return;
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+
+    document.addEventListener("mousedown", onMouseDown);
+
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [open]);
+
+  const apply = (color: WikiTextColor | null) => {
+    const chain = editor.chain().focus();
+    (color ? chain.setColor(color) : chain.unsetColor()).run();
+    setOpen(false);
+  };
+
+  return (
+    <div ref={rootRef} className="relative">
+      <ToolbarButton title={t("wikiToolbar.textColor")} isActive={open} onClick={() => setOpen(!open)}>
+        <span className="flex flex-col items-center leading-none">
+          <Baseline size={13} />
+          <span
+            className="block w-3 h-0.5 -mt-0.5 rounded-sm"
+            style={{ background: current ? wikiColorCss(current) : "currentColor" }}
+          />
+        </span>
+      </ToolbarButton>
+
+      {open && (
+        <div className="absolute left-0 top-7 z-50 flex gap-1 p-1.5 rounded-md border border-border bg-surface-2 shadow-lg">
+          <ColorSwatch title={t("wikiToolbar.colorDefault")} isActive={!current} onClick={() => apply(null)}>
+            <Ban size={12} className="text-text-secondary" />
+          </ColorSwatch>
+          {WIKI_TEXT_COLORS.map((color) => (
+            <ColorSwatch
+              key={color}
+              title={t(`wikiToolbar.colors.${color}`)}
+              isActive={current === color}
+              onClick={() => apply(color)}
+            >
+              <span className="block w-3.5 h-3.5 rounded-full" style={{ background: wikiColorCss(color) }} />
+            </ColorSwatch>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ColorSwatchProps {
+  title: string;
+  isActive: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}
+
+function ColorSwatch({ title, isActive, onClick, children }: ColorSwatchProps) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      className={`flex items-center justify-center w-6 h-6 rounded transition-colors hover:bg-surface-3 ${
+        isActive ? "ring-1 ring-accent" : ""
+      }`}
+    >
+      {children}
+    </button>
+  );
 }
 
 interface ToolbarButtonProps {

@@ -4,6 +4,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { CodeBlockLowlight } from "@tiptap/extension-code-block-lowlight";
 import { Placeholder } from "@tiptap/extensions";
 import { TaskList, TaskItem } from "@tiptap/extension-list";
+import { TextStyle } from "@tiptap/extension-text-style";
 import { createLowlight, common } from "lowlight";
 import { Plus, Trash2, Pin, Search, X } from "lucide-react";
 
@@ -11,6 +12,7 @@ import { useAppStore } from "../stores/appStore";
 import { trackUsage, METRICS } from "../lib/usageStats";
 import { findLinks, isSafeExternalUrl, openLink } from "../lib/links";
 import { WikiToolbar } from "./WikiToolbar";
+import { WikiColor } from "../lib/wikiTextColor";
 import {
   loadWikiPages,
   saveWikiPage,
@@ -185,6 +187,8 @@ export function WikiPanel() {
       Placeholder.configure({ placeholder: t("wikiPanel.editorPlaceholder") }),
       TaskList,
       TaskItem.configure({ nested: true }),
+      TextStyle,
+      WikiColor,
     ],
     editorProps: {
       handleDOMEvents: {

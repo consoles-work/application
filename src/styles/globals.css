@@ -524,6 +524,29 @@ body,
   @apply border-border my-3;
 }
 
+/* ── Wiki: цвет текста (палитра — src/lib/wikiTextColor.ts) ──
+   Свои значения для тёмных и светлых тем: data-theme-mode ставит showTheme() */
+:root,
+[data-theme-mode="dark"] {
+  --wiki-color-red: #f87171;
+  --wiki-color-orange: #fb923c;
+  --wiki-color-yellow: #facc15;
+  --wiki-color-green: #4ade80;
+  --wiki-color-blue: #60a5fa;
+  --wiki-color-purple: #c084fc;
+  --wiki-color-gray: #9ca3af;
+}
+
+[data-theme-mode="light"] {
+  --wiki-color-red: #dc2626;
+  --wiki-color-orange: #ea580c;
+  --wiki-color-yellow: #a16207;
+  --wiki-color-green: #16a34a;
+  --wiki-color-blue: #2563eb;
+  --wiki-color-purple: #9333ea;
+  --wiki-color-gray: #6b7280;
+}
+
 /* Разрешить выделение текста в редакторе */
 .wiki-editor,
 .wiki-editor * {

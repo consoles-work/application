@@ -135,6 +135,17 @@
     "bold": "Bold (Ctrl+B)",
     "italic": "Italic (Ctrl+I)",
     "inlineCode": "Inline code",
+    "textColor": "Text color",
+    "colorDefault": "Default",
+    "colors": {
+      "red": "Red",
+      "orange": "Orange",
+      "yellow": "Yellow",
+      "green": "Green",
+      "blue": "Blue",
+      "purple": "Purple",
+      "gray": "Gray"
+    },
     "bulletList": "Bullet list",
     "orderedList": "Ordered list",
     "taskList": "Task list",

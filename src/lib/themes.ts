@@ -324,6 +324,8 @@ export function visibleThemeId(settingValue: string, previewTheme: string | null
  */
 export function showTheme(id: string) {
   document.documentElement.setAttribute("data-theme", id);
+  // Тёмная или светлая — для цветов, общих на все темы одного типа (палитра wiki)
+  document.documentElement.setAttribute("data-theme-mode", getThemeById(id).dark ? "dark" : "light");
 }
 
 /** Применить сохранённую настройку ui.theme («random» разрешается здесь) */

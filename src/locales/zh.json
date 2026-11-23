@@ -135,6 +135,17 @@
     "bold": "粗体 (Ctrl+B)",
     "italic": "斜体 (Ctrl+I)",
     "inlineCode": "行内代码",
+    "textColor": "文字颜色",
+    "colorDefault": "默认",
+    "colors": {
+      "red": "红色",
+      "orange": "橙色",
+      "yellow": "黄色",
+      "green": "绿色",
+      "blue": "蓝色",
+      "purple": "紫色",
+      "gray": "灰色"
+    },
     "bulletList": "无序列表",
     "orderedList": "有序列表",
     "taskList": "任务列表",

@@ -135,6 +135,17 @@
     "bold": "Қалың (Ctrl+B)",
     "italic": "Көлбеу (Ctrl+I)",
     "inlineCode": "Кірістірілген код",
+    "textColor": "Мәтін түсі",
+    "colorDefault": "Әдепкі",
+    "colors": {
+      "red": "Қызыл",
+      "orange": "Сарғылт",
+      "yellow": "Сары",
+      "green": "Жасыл",
+      "blue": "Көк",
+      "purple": "Күлгін",
+      "gray": "Сұр"
+    },
     "bulletList": "Таңбалы тізім",
     "orderedList": "Нөмірлі тізім",
     "taskList": "Тапсырмалар тізімі",
