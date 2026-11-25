@@ -9,7 +9,8 @@
     "rename": "Переименовать",
     "nothingFound": "Ничего не найдено",
     "error": "Ошибка: {{error}}",
-    "copy": "Копировать"
+    "copy": "Копировать",
+    "copied": "Скопировано"
   },
   "layout": {
     "settingsTooltip": "Настройки (Cmd+,)"

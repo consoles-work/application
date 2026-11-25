@@ -547,11 +547,113 @@ body,
   --wiki-color-gray: #6b7280;
 }
 
-/* Разрешить выделение текста в редакторе */
+/* Разрешить выделение текста в редакторе и в сообщениях AI-чата
+   (всё окно — user-select: none, см. html/body/#root и Layout.tsx) */
 .wiki-editor,
-.wiki-editor * {
+.wiki-editor *,
+.ai-message,
+.ai-message * {
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* ── AI-чат: ответ ассистента как Markdown (MarkdownMessage.tsx) ── */
+.ai-markdown > :first-child {
+  @apply mt-0;
+}
+
+.ai-markdown > :last-child {
+  @apply mb-0;
+}
+
+.ai-markdown p {
+  @apply my-1.5;
+}
+
+.ai-markdown h1,
+.ai-markdown h2,
+.ai-markdown h3,
+.ai-markdown h4 {
+  @apply font-semibold text-text-primary mt-3 mb-1.5;
+}
+
+.ai-markdown h1 {
+  @apply text-sm;
+}
+
+.ai-markdown h2,
+.ai-markdown h3,
+.ai-markdown h4 {
+  @apply text-xs;
+}
+
+.ai-markdown strong {
+  @apply font-semibold;
+}
+
+.ai-markdown ul {
+  @apply list-disc pl-4 my-1.5;
+}
+
+.ai-markdown ol {
+  @apply list-decimal pl-4 my-1.5;
+}
+
+.ai-markdown li {
+  @apply my-0.5;
+}
+
+.ai-markdown li > p {
+  @apply my-0;
+}
+
+.ai-markdown a {
+  @apply text-accent underline underline-offset-2 cursor-pointer;
+}
+
+.ai-markdown blockquote {
+  @apply border-l-2 border-accent pl-2 text-text-secondary my-1.5;
+}
+
+.ai-markdown hr {
+  @apply border-border my-2;
+}
+
+.ai-markdown :not(pre) > code {
+  @apply bg-surface-3 px-1 py-px rounded font-mono text-accent;
+  font-size: 0.95em;
+}
+
+.ai-markdown table {
+  @apply my-1.5 border-collapse;
+}
+
+.ai-markdown th,
+.ai-markdown td {
+  @apply border border-border px-2 py-1 text-left align-top;
+}
+
+.ai-markdown th {
+  @apply bg-surface-3 font-semibold;
+}
+
+.ai-code-block {
+  @apply my-2 rounded-md border border-border bg-surface-0 overflow-hidden;
+}
+
+.ai-code-header {
+  @apply flex items-center justify-between gap-2 px-2 py-0.5 bg-surface-1 border-b border-border text-2xs text-text-muted;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ai-code-copy {
+  @apply flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-surface-3 hover:text-text-primary transition-colors cursor-pointer;
+}
+
+.ai-code-block pre {
+  @apply px-2.5 py-2 overflow-x-auto font-mono text-text-primary;
+  white-space: pre;
 }
 
 /* ── Утилиты ── */

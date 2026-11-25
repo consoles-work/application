@@ -9,7 +9,8 @@
     "rename": "Rename",
     "nothingFound": "Nothing found",
     "error": "Error: {{error}}",
-    "copy": "Copy"
+    "copy": "Copy",
+    "copied": "Copied"
   },
   "layout": {
     "settingsTooltip": "Settings (Cmd+,)"

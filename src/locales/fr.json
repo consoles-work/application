@@ -9,7 +9,8 @@
     "rename": "Renommer",
     "nothingFound": "Rien trouvé",
     "error": "Erreur: {{error}}",
-    "copy": "Copier"
+    "copy": "Copier",
+    "copied": "Copié"
   },
   "layout": {
     "settingsTooltip": "Paramètres (Cmd+,)"

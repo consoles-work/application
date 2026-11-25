@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { Bot, Send, Square, X, PanelRight, PanelBottom, ChevronDown, ChevronRight, Trash2, Plus, Pencil, Check } from "lucide-react";
 import { useAppStore } from "../stores/appStore";
 import { LinkifiedText } from "./LinkifiedText";
+import { MarkdownMessage } from "./MarkdownMessage";
 import { streamCompletion, getProvider, AI_PROVIDERS, type AiProvider, type ChatMessage } from "../lib/aiProviders";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
@@ -437,11 +438,11 @@ export function AiPanel() {
         {aiMessages.map((msg, i) => (
           <div key={i} className={`flex flex-col gap-1 ${msg.role === "user" ? "items-end" : "items-start"}`}>
             <div
-              className={`max-w-[85%] rounded-lg px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                msg.role === "user" ? "bg-accent/20 text-text-primary" : "bg-surface-2 text-text-primary"
+              className={`ai-message cursor-text max-w-[85%] min-w-0 rounded-lg px-3 py-2 text-xs leading-relaxed break-words ${
+                msg.role === "user" ? "bg-accent/20 text-text-primary whitespace-pre-wrap" : "bg-surface-2 text-text-primary"
               }`}
             >
-              {msg.content ? <LinkifiedText text={msg.content} /> : <span className="text-text-muted animate-pulse">●●●</span>}
+              <MessageBody role={msg.role} content={msg.content} />
             </div>
           </div>
         ))}
@@ -544,6 +545,15 @@ function chatModel(provider: AiProvider, saved: string): string {
   if (provider.isLocalCli && !provider.models.includes(saved)) return provider.defaultModel;
 
   return saved || provider.defaultModel;
+}
+
+/** Ответ ассистента — Markdown; свой вопрос — как набран, только ссылки кликабельны */
+function MessageBody({ role, content }: ChatMessage) {
+  if (!content) return <span className="text-text-muted animate-pulse">●●●</span>;
+
+  if (role === "assistant") return <MarkdownMessage text={content} />;
+
+  return <LinkifiedText text={content} />;
 }
 
 /** Шаг 2 */

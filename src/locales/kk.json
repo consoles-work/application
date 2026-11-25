@@ -9,7 +9,8 @@
     "rename": "Атауын өзгерту",
     "nothingFound": "Ештеңе табылмады",
     "error": "Қате: {{error}}",
-    "copy": "Көшіру"
+    "copy": "Көшіру",
+    "copied": "Көшірілді"
   },
   "layout": {
     "settingsTooltip": "Параметрлер (Cmd+,)"
