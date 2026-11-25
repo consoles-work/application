@@ -91,6 +91,8 @@
     "closeTabConfirm": "Close tab «{{title}}»?",
     "closeTabTitle": "Close tab",
     "closeGroupConfirm": "Close «{{title}}» and all its instances ({{count}})?",
+    "closeOthersConfirm": "Close the other tabs ({{count}})?",
+    "closeAllConfirm": "Close all tabs ({{count}})?",
     "ptyError": "PTY launch error: {{error}}",
     "openLinkHint": "{{key}}+click to open link",
     "noTerminals": "No open terminals",
@@ -380,6 +382,11 @@
     "clearLine": "Clear line",
     "clearScreen": "Clear screen",
     "reset": "Reset terminal"
+  },
+  "terminalTabMenu": {
+    "close": "Close tab",
+    "closeOthers": "Close other tabs",
+    "closeAll": "Close all tabs"
   },
   "security": {
     "subtitle": "Enter password to unlock",

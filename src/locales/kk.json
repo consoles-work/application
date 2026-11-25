@@ -91,6 +91,8 @@
     "closeTabConfirm": "«{{title}}» қойындысын жабу?",
     "closeTabTitle": "Қойындыны жабу",
     "closeGroupConfirm": "«{{title}}» және оның барлық даналарын ({{count}}) жабу?",
+    "closeOthersConfirm": "Қалған қойындыларды ({{count}}) жабу?",
+    "closeAllConfirm": "Барлық қойындыларды ({{count}}) жабу?",
     "ptyError": "PTY іске қосу қатесі: {{error}}",
     "openLinkHint": "Сілтемені ашу үшін {{key}}+басу",
     "noTerminals": "Ашық терминалдар жоқ",
@@ -380,6 +382,11 @@
     "clearLine": "Жолды тазалау",
     "clearScreen": "Экранды тазалау",
     "reset": "Терминалды қалпына келтіру"
+  },
+  "terminalTabMenu": {
+    "close": "Қойындыны жабу",
+    "closeOthers": "Басқа қойындыларды жабу",
+    "closeAll": "Барлық қойындыларды жабу"
   },
   "security": {
     "subtitle": "Кіру үшін құпиясөзді енгізіңіз",

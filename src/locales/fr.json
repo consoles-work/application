@@ -91,6 +91,8 @@
     "closeTabConfirm": "Fermer l'onglet «{{title}}»?",
     "closeTabTitle": "Fermer l'onglet",
     "closeGroupConfirm": "Fermer «{{title}}» et toutes ses instances ({{count}})?",
+    "closeOthersConfirm": "Fermer les autres onglets ({{count}})?",
+    "closeAllConfirm": "Fermer tous les onglets ({{count}})?",
     "ptyError": "Erreur de démarrage PTY: {{error}}",
     "openLinkHint": "{{key}}+clic pour ouvrir le lien",
     "noTerminals": "Aucun terminal ouvert",
@@ -380,6 +382,11 @@
     "clearLine": "Effacer la ligne",
     "clearScreen": "Effacer l’écran",
     "reset": "Réinitialiser le terminal"
+  },
+  "terminalTabMenu": {
+    "close": "Fermer l'onglet",
+    "closeOthers": "Fermer les autres onglets",
+    "closeAll": "Fermer tous les onglets"
   },
   "security": {
     "subtitle": "Saisissez le mot de passe pour déverrouiller",

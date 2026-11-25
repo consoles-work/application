@@ -91,6 +91,8 @@
     "closeTabConfirm": "Закрыть вкладку «{{title}}»?",
     "closeTabTitle": "Закрыть вкладку",
     "closeGroupConfirm": "Закрыть «{{title}}» вместе со всеми экземплярами ({{count}})?",
+    "closeOthersConfirm": "Закрыть остальные вкладки ({{count}})?",
+    "closeAllConfirm": "Закрыть все вкладки ({{count}})?",
     "ptyError": "Ошибка запуска PTY: {{error}}",
     "openLinkHint": "{{key}}+клик — открыть ссылку",
     "noTerminals": "Нет открытых терминалов",
@@ -380,6 +382,11 @@
     "clearLine": "Очистить строку",
     "clearScreen": "Очистить экран",
     "reset": "Сбросить терминал"
+  },
+  "terminalTabMenu": {
+    "close": "Закрыть вкладку",
+    "closeOthers": "Закрыть другие вкладки",
+    "closeAll": "Закрыть все вкладки"
   },
   "security": {
     "subtitle": "Введите пароль для входа",

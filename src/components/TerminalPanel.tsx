@@ -32,7 +32,8 @@ import { LinkifiedText } from "./LinkifiedText";
 // Верхние вкладки — консоли, нижние (если их больше одного) — экземпляры
 // активной консоли. Вкладки переставляются перетаскиванием; перетащенная
 // становится активной. Крестик на вкладке консоли закрывает все её экземпляры,
-// на подвкладке — один; оба — после подтверждения.
+// на подвкладке — один; оба — после подтверждения. ПКМ по вкладке —
+// меню: закрыть её, остальные вкладки той же полосы или все вкладки сразу.
 //
 // Под терминалом — до двух панелей быстрых команд: команды консоли и, если
 // включены кнопкой в заголовке окна, глобальные (общие для всех консолей).
@@ -65,6 +66,14 @@ interface SessionGroup {
   items: TerminalSession[];
 }
 
+/** Меню вкладки: items — сессии самой вкладки, others — остальных вкладок той же полосы */
+interface TabMenuState {
+  x: number;
+  y: number;
+  items: TerminalSession[];
+  others: TerminalSession[];
+}
+
 export function TerminalPanel() {
   const {
     workspaces,
@@ -82,6 +91,7 @@ export function TerminalPanel() {
   } = useAppStore();
   const { t } = useTranslation();
   const [quickDialog, setQuickDialog] = useState<{ consoleId: string; editId?: string } | null>(null);
+  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
 
   // Глобальные команды: панель скрыта — null
   const showGlobalQuick = settings[GLOBAL_QUICK_VISIBLE_KEY] === "true";
@@ -111,18 +121,34 @@ export function TerminalPanel() {
   const consoleMarker = dropMarker(groups.map((g) => g.consoleId), consoleDrag.drag);
   const sessionMarker = dropMarker(activeGroup?.items.map((s) => s.id) ?? [], sessionDrag.drag);
 
-  // Крестик на верхней вкладке закрывает консоль целиком — все её экземпляры
-  const handleClose = async (e: React.MouseEvent, items: TerminalSession[]) => {
-    e.stopPropagation();
-
-    const message =
-      items.length === 1
-        ? t("terminalPanel.closeTabConfirm", { title: tabTitle(items[0]) })
-        : t("terminalPanel.closeGroupConfirm", { title: items[0].title, count: items.length });
+  const closeConfirmed = async (items: TerminalSession[], message: string) => {
+    if (items.length === 0) return;
 
     const confirmed = await ask(message, { title: t("terminalPanel.closeTabTitle"), kind: "warning" });
 
     if (confirmed) items.forEach((s) => closeSession(s.id));
+  };
+
+  // Вкладка консоли закрывается целиком — со всеми её экземплярами
+  const closeTab = (items: TerminalSession[]) =>
+    closeConfirmed(
+      items,
+      items.length === 1
+        ? t("terminalPanel.closeTabConfirm", { title: tabTitle(items[0]) })
+        : t("terminalPanel.closeGroupConfirm", { title: items[0].title, count: items.length })
+    );
+
+  const handleClose = (e: React.MouseEvent, items: TerminalSession[]) => {
+    e.stopPropagation();
+
+    closeTab(items);
+  };
+
+  // ПКМ по вкладке: others — остальные вкладки той же полосы
+  const openTabMenu = (e: React.MouseEvent, items: TerminalSession[], others: TerminalSession[]) => {
+    e.preventDefault();
+
+    setTabMenu({ x: e.clientX, y: e.clientY, items, others });
   };
 
   return (
@@ -143,6 +169,7 @@ export function TerminalPanel() {
               }`}
               onMouseDown={(e) => consoleDrag.onMouseDown(e, consoleId)}
               onClick={() => activateConsole(consoleId)}
+              onContextMenu={(e) => openTabMenu(e, items, sessions.filter((s) => s.console_id !== consoleId))}
             >
               {consoleMarker?.id === consoleId && <DropMarker side={consoleMarker.side} />}
               {isDanger && <span className="text-red-400 text-xs mr-1">⚠</span>}
@@ -188,6 +215,7 @@ export function TerminalPanel() {
               }`}
               onMouseDown={(e) => sessionDrag.onMouseDown(e, session.id)}
               onClick={() => setActiveSession(session.id)}
+              onContextMenu={(e) => openTabMenu(e, [session], activeGroup.items.filter((s) => s.id !== session.id))}
             >
               {sessionMarker?.id === session.id && <DropMarker side={sessionMarker.side} />}
               <span className="truncate max-w-[140px]">{tabTitle(session)}</span>
@@ -227,6 +255,30 @@ export function TerminalPanel() {
           })}
         {sessions.length === 0 && <EmptyState />}
       </div>
+
+      {tabMenu && (
+        <PopupMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          onClose={() => setTabMenu(null)}
+          items={[
+            { label: t("terminalTabMenu.close"), icon: "×", action: () => closeTab(tabMenu.items) },
+            {
+              label: t("terminalTabMenu.closeOthers"),
+              icon: "⊟",
+              disabled: tabMenu.others.length === 0,
+              action: () =>
+                closeConfirmed(tabMenu.others, t("terminalPanel.closeOthersConfirm", { count: tabMenu.others.length })),
+            },
+            "separator",
+            {
+              label: t("terminalTabMenu.closeAll"),
+              icon: "⊠",
+              action: () => closeConfirmed(sessions, t("terminalPanel.closeAllConfirm", { count: sessions.length })),
+            },
+          ]}
+        />
+      )}
 
       {quickDialog && (
         <QuickCommandsDialog
@@ -900,8 +952,33 @@ interface TerminalContextMenuProps {
 }
 
 function TerminalContextMenu({ x, y, hasSelection, onClose, ...actions }: TerminalContextMenuProps) {
-  const ref = useRef<HTMLDivElement>(null);
   const { t } = useTranslation();
+
+  const items: MenuItem[] = [
+    { label: t("terminalContextMenu.copy"), icon: "⧉", action: actions.onCopy, disabled: !hasSelection },
+    { label: t("terminalContextMenu.paste"), icon: "⇪", action: actions.onPaste },
+    { label: t("terminalContextMenu.selectAll"), icon: "▦", action: actions.onSelectAll },
+    "separator",
+    { label: t("terminalContextMenu.clearLine"), icon: "⌫", action: actions.onClearLine },
+    { label: t("terminalContextMenu.clearScreen"), icon: "▢", action: actions.onClearScreen },
+    { label: t("terminalContextMenu.reset"), icon: "↺", action: actions.onReset },
+  ];
+
+  return <PopupMenu x={x} y={y} items={items} onClose={onClose} />;
+}
+
+// ══════════════════════════════════════
+// Всплывающее меню (ПКМ терминала и вкладок)
+// ══════════════════════════════════════
+// Клик по пункту — действие, затем меню закрывается; клик мимо и Esc — закрыть.
+
+type MenuItem = { label: string; icon: string; action: () => void; disabled?: boolean } | "separator";
+
+const MENU_WIDTH = 200;
+const MENU_ITEM_HEIGHT = 28;
+
+function PopupMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
@@ -915,34 +992,17 @@ function TerminalContextMenu({ x, y, hasSelection, onClose, ...actions }: Termin
 
   useEscape(onClose);
 
-  const menuWidth = 200;
-
-  // Действие, затем закрыть меню
-  const item = (label: string, icon: string, action: () => void, disabled = false) => ({
-    label: t(label),
-    icon,
-    disabled,
-    action: () => {
-      action();
-      onClose();
-    },
-  });
-
-  const items = [
-    item("terminalContextMenu.copy", "⧉", actions.onCopy, !hasSelection),
-    item("terminalContextMenu.paste", "⇪", actions.onPaste),
-    item("terminalContextMenu.selectAll", "▦", actions.onSelectAll),
-    "separator" as const,
-    item("terminalContextMenu.clearLine", "⌫", actions.onClearLine),
-    item("terminalContextMenu.clearScreen", "▢", actions.onClearScreen),
-    item("terminalContextMenu.reset", "↺", actions.onReset),
-  ];
+  const height = items.length * MENU_ITEM_HEIGHT + 16;
 
   return createPortal(
     <div
       ref={ref}
       className="fixed z-50 bg-surface-2 border border-border rounded-lg shadow-xl py-1 min-w-[180px]"
-      style={{ top: Math.min(y, window.innerHeight - 240), left: Math.min(x, window.innerWidth - menuWidth - 8), width: menuWidth }}
+      style={{
+        top: Math.max(8, Math.min(y, window.innerHeight - height)),
+        left: Math.min(x, window.innerWidth - MENU_WIDTH - 8),
+        width: MENU_WIDTH,
+      }}
     >
       {items.map((it, i) =>
         it === "separator" ? (
@@ -952,7 +1012,10 @@ function TerminalContextMenu({ x, y, hasSelection, onClose, ...actions }: Termin
             key={i}
             disabled={it.disabled}
             className="w-full text-left px-3 py-1.5 text-xs hover:bg-surface-3 flex items-center gap-2 text-text-primary disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-default"
-            onClick={it.action}
+            onClick={() => {
+              it.action();
+              onClose();
+            }}
           >
             <span className="w-4 text-center opacity-60">{it.icon}</span>
             {it.label}
