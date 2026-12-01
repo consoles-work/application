@@ -5,7 +5,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../stores/appStore";
 import { clearUsageStats, getDbInfo, setSetting, isPasswordSet, setPassword, enableAutostart, disableAutostart, getAutostartStatus, updateTrayLanguage, aiDetectBin, aiCheck } from "../lib/tauriCommands";
 import type { DbInfo } from "../lib/tauriCommands";
-import { THEMES, type AppTheme } from "../lib/themes";
+import { THEMES, UI_SCALES, type AppTheme } from "../lib/themes";
 import { useTranslation } from "react-i18next";
 import i18n from "../lib/i18n";
 import { AI_PROVIDERS, getProvider, streamCompletion } from "../lib/aiProviders";
@@ -618,6 +618,7 @@ function InterfaceTab({
   const { t } = useTranslation();
   const { showToast } = useAppStore();
   const currentTheme = settings["ui.theme"] ?? "dark";
+  const uiScale = settings["ui.scale"] ?? "m";
   // Один на обе группы тем — переход из тёмных в светлые не сбрасывает примерку
   const themePreview = useThemePreview((id) => onChange("ui.theme", id));
   const closeToTray = (settings["ui.closeToTray"] ?? "true") === "true";
@@ -658,6 +659,28 @@ function InterfaceTab({
 
   return (
     <div className="space-y-5">
+      {/* Масштаб интерфейса — применяет App.tsx (applyUiScale), терминал не трогает */}
+      <div>
+        <label className="block text-xs font-medium text-text-secondary mb-2">
+          {t("settings.uiScale")}
+        </label>
+        <div className="flex gap-2">
+          {UI_SCALES.map((scale) => (
+            <button
+              key={scale}
+              className={`flex-1 py-2 text-xs rounded-lg border transition-colors ${
+                uiScale === scale ? CHOICE_ON : CHOICE_OFF
+              }`}
+              onClick={() => onChange("ui.scale", scale)}
+            >
+              <span className="font-semibold">{scale.toUpperCase()}</span>
+              <span className="ml-1.5 text-text-muted">{t(`settings.uiScale_${scale}`)}</span>
+            </button>
+          ))}
+        </div>
+        <p className="text-2xs text-text-muted mt-1">{t("settings.uiScaleNote")}</p>
+      </div>
+
       <div>
         <label className="block text-xs font-medium text-text-secondary mb-3">
           {t("settings.theme")}

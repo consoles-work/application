@@ -332,3 +332,22 @@ export function showTheme(id: string) {
 export function applyTheme(settingValue: string) {
   showTheme(resolveThemeId(settingValue));
 }
+
+// ── Масштаб интерфейса (настройка ui.scale) ──────────────
+// Весь UI построен на rem-классах Tailwind, поэтому единый рычаг размера —
+// font-size корня: шрифты, отступы и размеры элементов масштабируются вместе.
+// Терминал не затрагивается — у него свой размер шрифта (terminal.fontSize).
+
+export type UiScale = "s" | "m" | "l" | "xl";
+
+export const UI_SCALES: UiScale[] = ["s", "m", "l", "xl"];
+
+const UI_SCALE_PX: Record<UiScale, string> = { s: "14px", m: "16px", l: "18px", xl: "20px" };
+
+/** Применить сохранённую настройку ui.scale; неизвестное значение — «m» */
+export function applyUiScale(settingValue: string | undefined) {
+  const scale = UI_SCALES.find((s) => s === settingValue) ?? "m";
+
+  document.documentElement.style.fontSize = UI_SCALE_PX[scale];
+  document.documentElement.setAttribute("data-ui-scale", scale);
+}

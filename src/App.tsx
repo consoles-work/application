@@ -12,7 +12,7 @@ import { listen } from "@tauri-apps/api/event";
 import { startUsageTracking, setUsageEnabled, setUsagePaused } from "./lib/usageStats";
 import { useAppStore } from "./stores/appStore";
 import { loadAllWorkspaces, getSettings, loadAiSessions, createAiSession, isPasswordSet } from "./lib/tauriCommands";
-import { applyTheme, showTheme, visibleThemeId } from "./lib/themes";
+import { applyTheme, applyUiScale, showTheme, visibleThemeId } from "./lib/themes";
 import { findConsole } from "./lib/tree";
 import { useTranslation } from "react-i18next";
 import i18n from "./lib/i18n";
@@ -20,7 +20,7 @@ import i18n from "./lib/i18n";
 // ══════════════════════════════════════
 // App — корневой компонент: гейт пароля на вход
 // ══════════════════════════════════════
-// 1. Тема и язык — сразу, они нужны уже экрану блокировки.
+// 1. Тема, масштаб и язык — сразу, они нужны уже экрану блокировки.
 // 2. Пароль задан — экран блокировки; MainApp не монтируется, пока пароль не
 //    введён, — данные из БД (дерево, wiki, AI-чаты) не загружаются и не
 //    рендерятся. Не смогли проверить — не пускаем без пароля.
@@ -43,13 +43,14 @@ function App() {
   const mainRef = useRef<HTMLDivElement | null>(null);
   const autoLockMinutes = Math.max(0, parseInt(useAppStore((s) => s.settings["ui.autoLockMinutes"] ?? "0")) || 0);
 
-  // 1–2. Тема, язык, пароль.
+  // 1–2. Тема, масштаб, язык, пароль.
   useEffect(() => {
     // Служебные ключи security.* сюда не попадают. Не прочитались — экран
     // блокировки покажется в теме и на языке по умолчанию.
     getSettings()
       .then((s) => {
         applyTheme(s["ui.theme"] ?? "dark");
+        applyUiScale(s["ui.scale"]);
         i18n.changeLanguage(s["ui.language"] ?? "ru");
       })
       .catch((e) => console.warn("settings for lock screen", e));
@@ -99,7 +100,7 @@ function App() {
 //  1. Дерево из БД; затем фоновая проверка SSH-ключей — только для индикатора
 //     у кнопки в заголовке, окно не открывается. Дерево не загрузилось — тост.
 //  2. AI-чаты; нет ни одного — создаётся первый.
-//  3. Настройки: тема, язык, видимость и ширина панелей. До их загрузки
+//  3. Настройки: тема, масштаб, язык, видимость и ширина панелей. До их загрузки
 //     статистика не собирается — неизвестно, включена ли она.
 // Всё время: глобальные горячие клавиши, без системного меню WebKit по ПКМ,
 // без автокоррекции в полях ввода.
@@ -152,6 +153,11 @@ function MainApp() {
   useEffect(() => {
     showTheme(visibleThemeId(settings["ui.theme"] ?? "dark", previewTheme));
   }, [settings["ui.theme"], previewTheme]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Масштаб интерфейса — после загрузки настроек и сразу при смене в настройках
+  useEffect(() => {
+    if (settingsLoaded) applyUiScale(settings["ui.scale"]);
+  }, [settingsLoaded, settings["ui.scale"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Статистика использования (stats.enabled, по умолчанию включена)
   useEffect(() => startUsageTracking(), []);
