@@ -22,12 +22,17 @@
 // write / resize / kill — по id сессии; сессии нет — ошибка, фронт её глотает
 // (вкладка уже закрывается).
 //
-// Askpass-скрипты с секретом лежат в /tmp с правами 700: ключевой удаляется
-// сразу после ssh-add, парольный остаётся — ssh читает его при каждом входе.
+// Askpass: один скрипт без секрета в папке приложения (`askpass.sh`, права 700),
+// пишется при старте. Он печатает переменную ASKPASS_SECRET_ENV, а секрет
+// кладётся в окружение того процесса, которому нужен: пароль — ssh своей
+// консоли, passphrase — ssh-add. На диск секреты не попадают, у каждой
+// консоли — свой; после выхода ничего не остаётся. Там же при старте
+// удаляются файлы с секретами, которые старые версии оставляли в /tmp.
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -44,6 +49,18 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 static SESSIONS: OnceLock<Sessions> = OnceLock::new();
+
+/// Askpass-скрипт; None — не записался, ssh спросит секрет в терминале
+static ASKPASS: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// Переменная, из которой askpass-скрипт берёт пароль или passphrase
+const ASKPASS_SECRET_ENV: &str = "CONSOLESWORK_ASKPASS_SECRET";
+
+const ASKPASS_SCRIPT: &str = "#!/bin/sh\nprintf '%s\\n' \"$CONSOLESWORK_ASKPASS_SECRET\"\n";
+
+/// Файлы с секретами, которые старые версии оставляли в /tmp
+const LEGACY_SECRET_PREFIXES: [&str; 4] =
+    [".consoleswork_pw_", ".consoleswork_askpass_", ".devconsole_pw_", ".devconsole_askpass_"];
 
 /// Что запускать в терминале — собирает фронт по настройкам консоли
 #[derive(Debug, Default, serde::Deserialize)]
@@ -84,6 +101,10 @@ pub fn init(app_handle: AppHandle) {
         panic!("PTY manager already initialized");
     }
 
+    ASKPASS.get_or_init(|| write_askpass_script(&crate::db::app_dir().join("askpass.sh")));
+
+    remove_legacy_secrets(Path::new("/tmp"));
+
     println!("PTY manager initialized");
 }
 
@@ -113,17 +134,17 @@ pub fn spawn(req: SpawnRequest) -> Result<u32, String> {
         cmd.env(key, value);
     }
 
-    // 4. Пароль сервера — через askpass. DISPLAY нужен ssh на Linux; macOS его игнорирует.
-    if !req.ssh_password.is_empty() {
-        let askpass_path = format!("/tmp/.consoleswork_pw_{}", std::process::id());
+    // 4. Пароль сервера — через askpass, сам пароль — в окружении ssh этой консоли.
+    // DISPLAY нужен ssh на Linux; macOS его игнорирует.
+    let askpass = askpass_script().filter(|_| !req.ssh_password.is_empty());
 
-        if write_askpass(&askpass_path, &req.ssh_password) {
-            cmd.env("SSH_ASKPASS", &askpass_path);
-            cmd.env("SSH_ASKPASS_REQUIRE", "force");
+    if let Some(askpass) = askpass {
+        cmd.env("SSH_ASKPASS", askpass);
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
+        cmd.env(ASKPASS_SECRET_ENV, &req.ssh_password);
 
-            if !req.env_vars.contains_key("DISPLAY") {
-                cmd.env("DISPLAY", "dummy");
-            }
+        if !req.env_vars.contains_key("DISPLAY") {
+            cmd.env("DISPLAY", "dummy");
         }
     }
 
@@ -191,55 +212,68 @@ pub fn kill(pty_id: u32) -> Result<(), String> {
 
 /// Шаг 1: добавить ключ в ssh-agent; не вышло — ssh спросит passphrase сам
 fn add_key_to_agent(key_path: &str, passphrase: &str) {
+    let Some(askpass) = askpass_script() else { return };
+
     if key_path.is_empty() {
-        return;
-    }
-
-    let askpass_path = format!("/tmp/.consoleswork_askpass_{}", std::process::id());
-
-    if !write_askpass(&askpass_path, passphrase) {
         return;
     }
 
     // Результат не важен: при неудаче ssh просто спросит passphrase в терминале
     let _ = std::process::Command::new("ssh-add")
         .arg(key_path)
-        .env("SSH_ASKPASS", &askpass_path)
+        .env("SSH_ASKPASS", askpass)
         .env("SSH_ASKPASS_REQUIRE", "force")
+        .env(ASKPASS_SECRET_ENV, passphrase)
         .env("DISPLAY", "dummy") // нужно для Linux; macOS игнорирует
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-
-    // Секрет не должен оставаться на диске; файла нет — тем лучше
-    let _ = std::fs::remove_file(&askpass_path);
 }
 
-/// Шаги 1 и 4: скрипт, который печатает секрет для ssh / ssh-add. false — не записался.
-fn write_askpass(path: &str, secret: &str) -> bool {
-    // Секрет в одинарных кавычках: ' внутри экранируется как '\''
-    let script = format!("#!/bin/sh\necho '{}'\n", secret.replace('\'', r"'\''"));
+/// Шаги 1 и 4: askpass-скрипт, если он записался при старте
+fn askpass_script() -> Option<&'static Path> {
+    ASKPASS.get()?.as_deref()
+}
 
-    if std::fs::write(path, script).is_err() {
-        return false;
-    }
+/// При старте: askpass-скрипт без секрета. Пересоздаётся каждый раз, сразу с
+/// правами 700 — чужой или подменённый файл не используется. None — не вышло.
+fn write_askpass_script(path: &Path) -> Option<PathBuf> {
+    let _ = std::fs::remove_file(path);
 
-    make_owner_only(path);
+    let mut file = create_owner_only(path).ok()?;
 
-    true
+    file.write_all(ASKPASS_SCRIPT.as_bytes()).ok()?;
+
+    Some(path.to_path_buf())
 }
 
 #[cfg(unix)]
-fn make_owner_only(path: &str) {
-    use std::os::unix::fs::PermissionsExt;
+fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
 
-    // Не вышло — скрипт всё равно исполняемый не будет, ssh вернётся к вопросу в терминале
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(path)
 }
 
 #[cfg(not(unix))]
-fn make_owner_only(_path: &str) {}
+fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// При старте: удалить askpass-файлы с паролями, оставшиеся от старых версий.
+/// Чужие файлы в /tmp удалить нельзя (sticky bit) — ошибка не важна.
+fn remove_legacy_secrets(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+
+        if LEGACY_SECRET_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
 
 /// Шаг 2: шелл ОС, если у консоли и проекта свой не задан
 fn default_shell() -> String {
@@ -404,6 +438,67 @@ mod tests {
         let keys: Vec<&str> = env_defaults(&env).into_iter().map(|(k, _)| k).collect();
 
         assert_eq!(keys, ["LANG", "LC_CTYPE"]);
+    }
+
+    /// Пустая папка для теста в системном temp
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("consoleswork_test_{}_{}", name, std::process::id()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn askpass_script_prints_secret_from_env_as_is() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = test_dir("askpass");
+        let path = dir.join("askpass.sh");
+
+        // Повторная запись поверх старого файла — тоже работает
+        std::fs::write(&path, "old").unwrap();
+
+        let script = write_askpass_script(&path).unwrap();
+
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+
+        assert_eq!(mode, 0o700);
+
+        let secret = r#"p'a"s $HOME `id` \n"#;
+
+        let out = std::process::Command::new(&script)
+            .arg("user@host's password:")
+            .env(ASKPASS_SECRET_ENV, secret)
+            .output()
+            .unwrap();
+
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{secret}\n"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_secrets_removed_others_kept() {
+        let dir = test_dir("legacy");
+
+        for name in [".consoleswork_pw_535", ".consoleswork_askpass_12", ".devconsole_pw_7", "other.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+
+        remove_legacy_secrets(&dir);
+
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(left, ["other.txt"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

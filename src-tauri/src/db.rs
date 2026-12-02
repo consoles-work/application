@@ -1024,18 +1024,22 @@ fn now_local(format: &str) -> String {
     chrono::Local::now().format(format).to_string()
 }
 
-/// Файл БД; папка создаётся при первом обращении
-fn db_path() -> PathBuf {
+/// Папка данных приложения (БД, askpass-скрипт); создаётся при первом обращении
+pub fn app_dir() -> PathBuf {
     // dirs::data_dir() возвращает:
     //   macOS:   ~/Library/Application Support/
     //   Linux:   ~/.local/share/
     //   Windows: C:\Users\<User>\AppData\Roaming\
     let dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("consoles-work");
 
-    // Не создалась — Connection::open ниже вернёт понятную ошибку
+    // Не создалась — открытие файла в ней вернёт понятную ошибку
     std::fs::create_dir_all(&dir).ok();
 
-    dir.join("data.db")
+    dir
+}
+
+fn db_path() -> PathBuf {
+    app_dir().join("data.db")
 }
 
 #[cfg(test)]

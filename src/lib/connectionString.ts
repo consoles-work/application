@@ -59,14 +59,23 @@ export function buildSshTarget(c: Pick<ConsoleConfig, "sshHost" | "sshUser">): s
  * а с SSH_ASKPASS_REQUIRE=force (когда задан пароль) этот вопрос уходит в
  * askpass-скрипт, получает пароль вместо "yes" и соединение молча обрывается.
  * Если ключ известного хоста изменился — ssh всё равно откажет (защита от MITM).
+ *
+ * `IdentitiesOnly=yes` при заданном ключе: без него ssh сначала предлагает
+ * серверу все ключи из ssh-agent, и консоль молча входит чужим ключом, даже
+ * если её собственный на сервере уже отозван. С ним — только ключ из `-i`
+ * (passphrase через агент работает: агент отдаёт тот же ключ). Если
+ * IdentitiesOnly задан в доп. аргументах — решает пользователь.
  */
 export function buildSshCommand(
   c: Pick<ConsoleConfig, "sshHost" | "sshPort" | "sshUser" | "sshKeyPath" | "sshExtraArgs">
 ): string {
   const port = c.sshPort || 22;
 
+  const onlyOwnKey = Boolean(c.sshKeyPath) && !/IdentitiesOnly/i.test(c.sshExtraArgs ?? "");
+
   const parts = [
     "ssh -o StrictHostKeyChecking=accept-new",
+    onlyOwnKey && "-o IdentitiesOnly=yes",
     port !== 22 && `-p ${port}`,
     c.sshKeyPath && `-i "${c.sshKeyPath}"`,
     c.sshExtraArgs,

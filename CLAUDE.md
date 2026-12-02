@@ -60,7 +60,7 @@ Rust-функции объявлены в `src-tauri/src/commands.rs` (тонк�
 
 При запуске PTY явно выставляются `LANG`, `LC_CTYPE`, `TERM=xterm-256color` — Tauri-приложение, запущенное не из терминала, не наследует локаль пользователя.
 
-SSH passphrase автоподставляется через `ssh-add` с `SSH_ASKPASS_REQUIRE=force` (временный скрипт `/tmp/.devconsole_askpass_<pid>`). SSH пароль сервера — через `SSH_ASKPASS_REQUIRE=force` + `DISPLAY=dummy` (временный скрипт `/tmp/.devconsole_pw_<pid>`).
+SSH passphrase автоподставляется через `ssh-add`, пароль сервера — ssh, оба через `SSH_ASKPASS_REQUIRE=force` (+ `DISPLAY=dummy` для Linux). Askpass-скрипт один и без секрета — `<data_dir>/consoles-work/askpass.sh`, пишется в `pty_manager::init`; секрет он берёт из env `CONSOLESWORK_ASKPASS_SECRET`, которую получает только процесс ssh / ssh-add своей консоли. Старые файлы `/tmp/.consoleswork_pw_*` / `_askpass_*` удаляются при старте.
 
 ### Экспорт/импорт
 
