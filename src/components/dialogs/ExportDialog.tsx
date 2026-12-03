@@ -11,6 +11,8 @@ import { useTranslation } from "react-i18next";
 // Дерево выбранных воркспейсов (по умолчанию — всех) и отмеченные разделы.
 // Глобальные быстрые команды: если список ни разу не сохранялся, сначала
 // сохраняем стандартный набор, который видит пользователь, — бэкенд о нём не знает.
+// SSH-ключи хранилища (с приватной частью) — только по отдельной галочке,
+// выключенной по умолчанию; с ними советуем пароль.
 // Пароль необязателен: без него файл открывает любая копия приложения.
 // Ни одного воркспейса не выбрано — экспортировать нечего. Отменили выбор
 // файла — ничего. Ошибка — тост, диалог остаётся открытым.
@@ -20,12 +22,13 @@ interface Props {
 }
 
 export function ExportDialog({ onClose }: Props) {
-  const { showToast, workspaces, saveGlobalQuickIfUnsaved } = useAppStore();
+  const { showToast, workspaces, storedSshKeys, saveGlobalQuickIfUnsaved } = useAppStore();
   const { t } = useTranslation();
   const [includeWiki, setIncludeWiki] = useState(true);
   const [includeAi, setIncludeAi] = useState(true);
   const [includeSettings, setIncludeSettings] = useState(false);
   const [includeGlobalQuick, setIncludeGlobalQuick] = useState(true);
+  const [includeSshKeys, setIncludeSshKeys] = useState(false);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -61,7 +64,14 @@ export function ExportDialog({ onClose }: Props) {
       // Все выбраны — не перечисляем: новые воркспейсы тоже попадут
       await exportData(
         filePath,
-        { tree: true, wiki: includeWiki, ai: includeAi, settings: includeSettings, globalQuick: includeGlobalQuick },
+        {
+          tree: true,
+          wiki: includeWiki,
+          ai: includeAi,
+          settings: includeSettings,
+          globalQuick: includeGlobalQuick,
+          sshKeys: includeSshKeys,
+        },
         password || undefined,
         allSelected ? undefined : Array.from(selectedWsIds)
       );
@@ -157,6 +167,21 @@ export function ExportDialog({ onClose }: Props) {
             />
             <span className="text-xs text-text-primary">{t("export.includeSettings")}</span>
           </label>
+
+          {storedSshKeys.length > 0 && (
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeSshKeys}
+                onChange={(e) => setIncludeSshKeys(e.target.checked)}
+                className="accent-accent cursor-pointer"
+              />
+              <span className="text-xs text-text-primary">{t("export.includeSshKeys", { count: storedSshKeys.length })}</span>
+            </label>
+          )}
+          {includeSshKeys && !password && (
+            <p className="text-2xs text-amber-500 -mt-1 ml-5">{t("export.sshKeysNoPassword")}</p>
+          )}
         </div>
 
         <div className="flex flex-col gap-1.5">

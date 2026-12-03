@@ -2,7 +2,9 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../../stores/appStore";
-import { previewImport, applyImport, loadAllWorkspaces, loadAiSessions, getSettings, type ImportPreview } from "../../lib/tauriCommands";
+import {
+  previewImport, applyImport, loadAllWorkspaces, loadAiSessions, getSettings, listStoredSshKeys, type ImportPreview,
+} from "../../lib/tauriCommands";
 import { useTranslation } from "react-i18next";
 
 // ══════════════════════════════════════
@@ -18,6 +20,8 @@ import { useTranslation } from "react-i18next";
 //    Глобальные быстрые команды: «добавить» — только новые, дубли пропускаются
 //    (сколько — в тосте); несохранённый стандартный набор сначала сохраняется,
 //    иначе бэкенд не знал бы о нём и он пропал бы. «Заменить» — список из файла.
+//    SSH-ключи: тот же ключ, что уже есть, не дублируется; удаления нет и в
+//    режиме «заменить». Сколько добавлено и сколько уже было — в тосте.
 
 interface Props {
   onClose: () => void;
@@ -37,11 +41,14 @@ export function ImportDialog({ onClose }: Props) {
   const [includeAi, setIncludeAi] = useState(true);
   const [includeSettings, setIncludeSettings] = useState(false);
   const [includeGlobalQuick, setIncludeGlobalQuick] = useState(true);
+  const [includeSshKeys, setIncludeSshKeys] = useState(true);
   const [mode, setMode] = useState<"merge" | "replace">("merge");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const { showToast, setWorkspaces, setAiSessions, setActiveAiSessionId, setSettings, saveGlobalQuickIfUnsaved } = useAppStore();
+  const {
+    showToast, setWorkspaces, setStoredSshKeys, setAiSessions, setActiveAiSessionId, setSettings, saveGlobalQuickIfUnsaved,
+  } = useAppStore();
   const { t } = useTranslation();
 
   // Общее для всех шагов: индикатор, сброс прошлой ошибки; onError — что показать вместо текста ошибки
@@ -98,16 +105,20 @@ export function ImportDialog({ onClose }: Props) {
       // В файле нет глобальных команд — раздел не трогаем и в режиме «заменить»
       const globalQuick = includeGlobalQuick && (preview?.globalQuickCount ?? 0) > 0;
 
+      const sshKeys = includeSshKeys && (preview?.sshKeyCount ?? 0) > 0;
+
       if (globalQuick && mode === "merge") await saveGlobalQuickIfUnsaved(t);
 
       const result = await applyImport(
         filePath,
         needsPassword ? password : undefined,
-        { tree: true, wiki: includeWiki, ai: includeAi, settings: includeSettings, globalQuick },
+        { tree: true, wiki: includeWiki, ai: includeAi, settings: includeSettings, globalQuick, sshKeys },
         mode
       );
 
       setWorkspaces(await loadAllWorkspaces());
+
+      setStoredSshKeys(await listStoredSshKeys());
 
       setSettings(await getSettings());
 
@@ -121,7 +132,11 @@ export function ImportDialog({ onClose }: Props) {
         ? t("import.toastSuccessQuick", { added: result.globalQuickAdded, skipped: result.globalQuickSkipped })
         : t("import.toastSuccess");
 
-      showToast("success", message);
+      const keysMessage = sshKeys
+        ? t("import.toastSshKeys", { added: result.sshKeysAdded, existing: result.sshKeysExisting })
+        : "";
+
+      showToast("success", `${message} ${keysMessage}`.trim());
 
       onClose();
     });
@@ -242,6 +257,12 @@ export function ImportDialog({ onClose }: Props) {
                   <span className="text-text-primary font-mono">{preview.globalQuickCount}</span>
                 </div>
               )}
+              {preview.sshKeyCount > 0 && (
+                <div className="flex justify-between text-text-secondary">
+                  <span>{t("import.statsSshKeys")}</span>
+                  <span className="text-text-primary font-mono">{preview.sshKeyCount}</span>
+                </div>
+              )}
               {preview.settingsCount > 0 && (
                 <div className="flex justify-between text-text-secondary">
                   <span>{t("import.statsSettings")}</span>
@@ -291,6 +312,20 @@ export function ImportDialog({ onClose }: Props) {
                       {mode === "merge" ? t("import.globalQuickMergeHint") : t("import.globalQuickReplaceHint")}
                     </p>
                   )}
+                </div>
+              )}
+              {preview.sshKeyCount > 0 && (
+                <div>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeSshKeys}
+                      onChange={(e) => setIncludeSshKeys(e.target.checked)}
+                      className="accent-accent cursor-pointer"
+                    />
+                    <span className="text-xs text-text-primary">{t("import.includeSshKeys")}</span>
+                  </label>
+                  {includeSshKeys && <p className="text-2xs text-text-muted ml-5">{t("import.sshKeysHint")}</p>}
                 </div>
               )}
               {preview.settingsCount > 0 && (

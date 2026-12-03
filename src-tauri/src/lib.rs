@@ -21,6 +21,7 @@ mod export;
 mod pty_manager;
 mod security;
 mod ssh_keys;
+mod ssh_vault;
 
 use commands::*;
 
@@ -85,6 +86,11 @@ pub fn run() {
             inspect_ssh_key,
             fix_ssh_permissions,
             generate_ssh_key,
+            list_stored_ssh_keys,
+            import_ssh_key,
+            rename_stored_ssh_key,
+            delete_stored_ssh_key,
+            save_stored_ssh_key,
 
             // PTY (терминал)
             spawn_pty,

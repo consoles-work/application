@@ -6,22 +6,30 @@
 // TerminalPanel (реальное подключение), и кнопка «Копировать» в диалогах —
 // так копируемая строка гарантированно совпадает с тем, что выполняется.
 
-import type { ConsoleConfig, Project, SpawnPtyRequest } from "../types";
+import type { ConsoleConfig, Project, SpawnPtyRequest, StoredSshKey } from "../types";
+import { consoleStoredKey } from "./sshVault";
 
 /**
  * Что запускать в терминале консоли. SSH — ssh-команда с ключом, passphrase и
- * паролем для бэкенда; иначе — шелл консоли или проекта в папке консоли или
- * проекта (пусто — шелл ОС и домашняя папка). Переменные проекта, поверх — консоли.
+ * паролем для бэкенда; ключ из хранилища — его id (бэкенд достанет ключ из
+ * базы и загрузит в агент сессии). Иначе — шелл консоли или проекта в папке
+ * консоли или проекта (пусто — шелл ОС и домашняя папка). Переменные проекта,
+ * поверх — консоли.
  */
-export function launchRequest(con: ConsoleConfig | undefined, project: Project | undefined): SpawnPtyRequest {
+export function launchRequest(
+  con: ConsoleConfig | undefined,
+  project: Project | undefined,
+  storedKeys: StoredSshKey[] = []
+): SpawnPtyRequest {
   const envVars = { ...project?.envVars, ...con?.envVars };
 
   if (con?.connectionType === "ssh") {
     return {
-      shell: buildSshCommand(con),
+      shell: buildSshCommand(con, consoleStoredKey(con, storedKeys)),
       cwd: "",
       envVars,
-      sshKeyPath: con.sshKeyPath || undefined,
+      sshKeyPath: (!con.sshKeyId && con.sshKeyPath) || undefined,
+      sshKeyId: con.sshKeyId || undefined,
       sshPassphrase: con.sshPassphrase || undefined,
       sshPassword: con.sshPassword || undefined,
     };
@@ -53,6 +61,11 @@ export function buildSshTarget(c: Pick<ConsoleConfig, "sshHost" | "sshUser">): s
 /**
  * Готовая ssh-команда — её можно вставить в любой терминал.
  *
+ * Ключ из хранилища приложения: `-i` на его публичную часть, приватную ssh
+ * возьмёт из агента сессии, который поднимает бэкенд (pty_manager). Без
+ * `storedKey` (кнопка «Копировать») ключа в команде нет: вне приложения
+ * такого агента нет.
+ *
  * `accept-new`: автоматически принимаем ключ нового (неизвестного) хоста и
  * добавляем его в known_hosts без интерактивного вопроса. Без этого при первом
  * подключении ssh спрашивает "Are you sure you want to continue connecting?",
@@ -67,17 +80,20 @@ export function buildSshTarget(c: Pick<ConsoleConfig, "sshHost" | "sshUser">): s
  * IdentitiesOnly задан в доп. аргументах — решает пользователь.
  */
 export function buildSshCommand(
-  c: Pick<ConsoleConfig, "sshHost" | "sshPort" | "sshUser" | "sshKeyPath" | "sshExtraArgs">
+  c: Pick<ConsoleConfig, "sshHost" | "sshPort" | "sshUser" | "sshKeyPath" | "sshExtraArgs" | "sshKeyId">,
+  storedKey?: StoredSshKey
 ): string {
   const port = c.sshPort || 22;
 
-  const onlyOwnKey = Boolean(c.sshKeyPath) && !/IdentitiesOnly/i.test(c.sshExtraArgs ?? "");
+  const identity = c.sshKeyId ? storedKey?.publicKeyPath ?? "" : c.sshKeyPath;
+
+  const onlyOwnKey = Boolean(identity) && !/IdentitiesOnly/i.test(c.sshExtraArgs ?? "");
 
   const parts = [
     "ssh -o StrictHostKeyChecking=accept-new",
     onlyOwnKey && "-o IdentitiesOnly=yes",
     port !== 22 && `-p ${port}`,
-    c.sshKeyPath && `-i "${c.sshKeyPath}"`,
+    identity && `-i "${identity}"`,
     c.sshExtraArgs,
     buildSshTarget(c),
   ];
@@ -99,7 +115,8 @@ export function buildSshParamList(c: ConsoleConfig): string {
     `Host:   ${c.sshHost || "—"}`,
     `Port:   ${c.sshPort || 22}`,
     `User:   ${c.sshUser || "—"}`,
-    c.sshKeyPath && `Key:    ${c.sshKeyPath}`,
+    !c.sshKeyId && c.sshKeyPath && `Key:    ${c.sshKeyPath}`,
+    c.sshKeyId && "Key:    consoles.work vault",
     c.sshExtraArgs && `Args:   ${c.sshExtraArgs}`,
     `Cmd:    ${buildSshCommand(c)}`,
   ];

@@ -9,6 +9,7 @@ import { StickyNote, ChevronDown, ChevronRight, Zap, Globe, Settings2, Play } fr
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import { launchRequest, startupLines } from "../lib/connectionString";
+import { vaultErrorText } from "../lib/sshVault";
 import { quickCommandHex } from "../lib/quickCommandColors";
 import { ConsoleIcon } from "../lib/consoleIcons";
 import { useAppStore } from "../stores/appStore";
@@ -388,7 +389,7 @@ function TerminalView({
     // 2. Что запускать.
     const ref = findConsole(useAppStore.getState().workspaces, session.console_id);
 
-    const request = launchRequest(ref?.console, ref?.project);
+    const request = launchRequest(ref?.console, ref?.project, useAppStore.getState().storedSshKeys);
 
     // 3. Сессия.
     let disposed = false;
@@ -445,7 +446,7 @@ function TerminalView({
     };
 
     // б) Не запустилась.
-    connect().catch((e) => term.write(`\x1b[31m${i18n.t("terminalPanel.ptyError", { error: e })}\x1b[0m\r\n`));
+    connect().catch((e) => term.write(`\x1b[31m${i18n.t("terminalPanel.ptyError", { error: vaultErrorText(e, i18n.t) })}\x1b[0m\r\n`));
 
     // Закрытие вкладки.
     return () => {

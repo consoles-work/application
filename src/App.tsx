@@ -11,7 +11,7 @@ import { AboutDialog } from "./components/AboutDialog";
 import { listen } from "@tauri-apps/api/event";
 import { startUsageTracking, setUsageEnabled, setUsagePaused } from "./lib/usageStats";
 import { useAppStore } from "./stores/appStore";
-import { loadAllWorkspaces, getSettings, loadAiSessions, createAiSession, isPasswordSet } from "./lib/tauriCommands";
+import { loadAllWorkspaces, getSettings, loadAiSessions, createAiSession, isPasswordSet, listStoredSshKeys } from "./lib/tauriCommands";
 import { applyTheme, applyUiScale, showTheme, visibleThemeId } from "./lib/themes";
 import { findConsole } from "./lib/tree";
 import { useTranslation } from "react-i18next";
@@ -120,10 +120,18 @@ function MainApp() {
   const statsEnabled = settingsLoaded && settings["stats.enabled"] !== "false";
 
   useEffect(() => {
-    // 1. Дерево и индикатор SSH.
-    loadAllWorkspaces()
-      .then((ws) => {
+    // 1. Дерево, ключи хранилища и индикатор SSH. Ключи не загрузились — аудит
+    // посчитает их консоли «без ключа», а терминал всё равно возьмёт ключ из базы.
+    const storedKeys = listStoredSshKeys().catch((e) => {
+      console.warn("stored ssh keys", e);
+
+      return [];
+    });
+
+    Promise.all([loadAllWorkspaces(), storedKeys])
+      .then(([ws, keys]) => {
         setWorkspaces(ws);
+        useAppStore.getState().setStoredSshKeys(keys);
 
         quickSshAudit()
           .then((a) => setSshCritical(a.counts.critical))

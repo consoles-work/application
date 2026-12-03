@@ -6,6 +6,7 @@ import type {
   Project,
   SelectedNode,
   SettingsTab,
+  StoredSshKey,
   TerminalSession,
   TreeNode,
   WikiPage,
@@ -92,6 +93,14 @@ interface AppState {
   setAiInput: (input: string) => void;
   aiIsStreaming: boolean;
   setAiIsStreaming: (v: boolean) => void;
+
+  // ── Хранилище SSH-ключей (без приватной части) ──
+  storedSshKeys: StoredSshKey[];
+  setStoredSshKeys: (keys: StoredSshKey[]) => void;
+  /** Новый ключ — в конец; уже известный (тот же id) — без дубля */
+  addStoredSshKey: (key: StoredSshKey) => void;
+  /** Ключ удалён: консоли с ним остаются без ключа (так же делает бэкенд) */
+  removeStoredSshKey: (id: string) => void;
 
   // ── Actions: дерево ──
   setWorkspaces: (workspaces: Workspace[]) => void;
@@ -210,6 +219,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsDialog: null,
   settings: {},
   previewTheme: null,
+  storedSshKeys: [],
+
+  // ── Хранилище SSH-ключей ──
+  setStoredSshKeys: (keys) => set({ storedSshKeys: keys }),
+
+  addStoredSshKey: (key) =>
+    set((state) => ({
+      storedSshKeys: state.storedSshKeys.some((k) => k.id === key.id)
+        ? state.storedSshKeys.map((k) => (k.id === key.id ? key : k))
+        : [...state.storedSshKeys, key],
+    })),
+
+  removeStoredSshKey: (id) =>
+    set((state) => ({
+      storedSshKeys: state.storedSshKeys.filter((k) => k.id !== id),
+      workspaces: mapProjects(state.workspaces, (p) => ({
+        ...p,
+        consoles: p.consoles.map((c) => (c.sshKeyId === id ? { ...c, sshKeyId: "" } : c)),
+      })),
+    })),
 
   // ── Дерево ──
   setWorkspaces: (workspaces) => set({ workspaces }),

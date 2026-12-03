@@ -3,8 +3,8 @@
 // ══════════════════════════════════════════════════════════════════
 //
 // Фасад для фронта: каждая команда принимает аргументы из invoke() и вызывает
-// модуль, где живёт процесс (db, pty_manager, export, ssh_keys, ai_local,
-// security, app_shell). Типы здесь — зеркало src/types/index.ts.
+// модуль, где живёт процесс (db, pty_manager, export, ssh_keys, ssh_vault,
+// ai_local, security, app_shell). Типы здесь — зеркало src/types/index.ts.
 // Регистрация команд — в lib.rs; TS-обёртки — в src/lib/tauriCommands.ts.
 //
 // Rust-новичкам:
@@ -111,6 +111,9 @@ pub struct ConsoleConfig {
     /// Цвет иконки (ключ палитры: "red", "green", ...), пусто — обычный
     #[serde(default)]
     pub color: String,
+    /// Ключ из хранилища приложения (ssh_vault.rs); задан — `ssh_key_path` не используется
+    #[serde(default)]
+    pub ssh_key_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -191,6 +194,7 @@ pub struct ConsoleFields {
     pub hosting: String,
     pub icon: String,
     pub color: String,
+    pub ssh_key_id: String,
 }
 
 impl Default for ConsoleFields {
@@ -210,6 +214,7 @@ impl Default for ConsoleFields {
             hosting: String::new(),
             icon: String::new(),
             color: String::new(),
+            ssh_key_id: String::new(),
         }
     }
 }
@@ -339,6 +344,7 @@ pub fn create_console(project_id: String, fields: ConsoleFields) -> Result<Conso
         quick_commands: Vec::new(),
         icon: fields.icon,
         color: fields.color,
+        ssh_key_id: fields.ssh_key_id,
     };
 
     crate::db::save_console(&console)?;
@@ -447,6 +453,35 @@ pub fn fix_ssh_permissions(path: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn generate_ssh_key(name: String, comment: String, passphrase: String) -> Result<crate::ssh_keys::SshKeyFile, String> {
     crate::ssh_keys::generate(&name, &comment, &passphrase)
+}
+
+/// Ключи хранилища приложения — без приватной части
+#[tauri::command]
+pub fn list_stored_ssh_keys() -> Result<Vec<crate::ssh_vault::StoredSshKey>, String> {
+    crate::ssh_vault::list()
+}
+
+/// Импорт ключа из файла в хранилище; тот же ключ уже есть — вернётся он
+#[tauri::command]
+pub async fn import_ssh_key(path: String) -> Result<crate::ssh_vault::StoredSshKey, String> {
+    crate::ssh_vault::import_file(&path)
+}
+
+#[tauri::command]
+pub fn rename_stored_ssh_key(id: String, name: String) -> Result<(), String> {
+    crate::ssh_vault::rename(&id, &name)
+}
+
+/// Удалить ключ из хранилища; консоли с ним остаются без ключа
+#[tauri::command]
+pub fn delete_stored_ssh_key(id: String) -> Result<(), String> {
+    crate::ssh_vault::delete(&id)
+}
+
+/// Сохранить ключ из хранилища в файл (600) и .pub рядом
+#[tauri::command]
+pub fn save_stored_ssh_key(id: String, path: String) -> Result<(), String> {
+    crate::ssh_vault::save_to_file(&id, &path)
 }
 
 // ══════════════════════════════════════════════

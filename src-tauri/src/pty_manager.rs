@@ -5,17 +5,30 @@
 // Держит живые терминалы; вызывается вкладками терминала через IPC.
 //
 // spawn — открыть терминал консоли:
-//  1. Ключ с passphrase кладём в ssh-agent заранее — иначе ssh спросит
-//     passphrase прямо в терминале.
+//  1. Ключ консоли. Файл с passphrase кладём в ssh-agent пользователя заранее —
+//     иначе ssh спросит passphrase прямо в терминале. Ключ из хранилища
+//     приложения достаём из базы (нет его — ошибка); ssh найдёт его в агенте
+//     по публичной части, которую фронт передаёт через `-i`.
 //  2. Запускаем шелл консоли или шелл ОС по умолчанию. Команда с аргументами
-//     (`ssh user@host`) идёт через `sh -c`.
+//     (`ssh user@host`) идёт через `sh -c`. С ключом из хранилища — под своим
+//     ssh-agent: агент запускает команду и живёт, пока она жива (вкладку
+//     закрыли или приложение упало — агент замечает это в течение ~10 с и
+//     завершается сам). Перед ssh ключ загружается в этот агент; не
+//     загрузился (неверная passphrase) — строка об этом в терминале, ssh всё
+//     равно запускается. С `-A` на сервер уходит агент только с ключом этой
+//     консоли.
 //  3. Окружение: UTF-8-локаль и тип терминала, если консоль их не задала, —
 //     приложение из Dock локаль не наследует, и кириллица ломается.
 //     Переменные консоли — поверх.
-//  4. Пароль сервера ssh получает не из терминала, а через askpass.
+//  4. Пароль сервера ssh получает не из терминала, а через askpass. Ключ из
+//     хранилища — через одноразовый именованный канал (FIFO, права 600): ни на
+//     диск, ни в окружение и аргументы процессов (их видно в `ps`) он не
+//     попадает. Канал удаляется, как только ключ прочитан, обёртка не
+//     запустилась или не открыла его за отведённое время. Passphrase не
+//     задана — её спросят в терминале.
 //  5. Вывод пересылается на фронт фоновым потоком; многобайтовый символ на
-//     границе чтения не режется. Процесс завершился — сессия удаляется,
-//     фронт получает событие о выходе.
+//     границе чтения не режется. Процесс завершился — он забирается (не
+//     остаётся зомби), сессия удаляется, фронт получает событие о выходе.
 //  Исход: а) id сессии; б) PTY не открылся или шелл не запустился —
 //  ошибка, фронт печатает её в терминале красным.
 //
@@ -26,8 +39,11 @@
 // пишется при старте. Он печатает переменную ASKPASS_SECRET_ENV, а секрет
 // кладётся в окружение того процесса, которому нужен: пароль — ssh своей
 // консоли, passphrase — ssh-add. На диск секреты не попадают, у каждой
-// консоли — свой; после выхода ничего не остаётся. Там же при старте
-// удаляются файлы с секретами, которые старые версии оставляли в /tmp.
+// консоли — свой; после выхода ничего не остаётся. На повторный вопрос после
+// неверной passphrase скрипт не отвечает: иначе ssh-add переспрашивает
+// бесконечно, получая ту же строку. Там же при старте удаляются файлы с
+// секретами, которые старые версии оставляли в /tmp, и каналы ключей, оставшиеся
+// после падения (данных в них нет — содержимое канала живёт только в памяти ядра).
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
@@ -35,6 +51,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 /// Шаг 2: размер до первого resize с фронта
@@ -56,7 +73,28 @@ static ASKPASS: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// Переменная, из которой askpass-скрипт берёт пароль или passphrase
 const ASKPASS_SECRET_ENV: &str = "CONSOLESWORK_ASKPASS_SECRET";
 
-const ASKPASS_SCRIPT: &str = "#!/bin/sh\nprintf '%s\\n' \"$CONSOLESWORK_ASKPASS_SECRET\"\n";
+const ASKPASS_SCRIPT: &str = "#!/bin/sh\ncase \"$1\" in \"Bad passphrase\"*) exit 1 ;; esac\nprintf '%s\\n' \"$CONSOLESWORK_ASKPASS_SECRET\"\n";
+
+/// Шаги 2 и 4: переменные обёртки ssh-agent — канал с ключом из хранилища, его
+/// passphrase, путь к askpass. Имена совпадают с теми, что читает VAULT_LOADER
+const VAULT_FIFO_ENV: &str = "CONSOLESWORK_SSH_KEY_FIFO";
+const VAULT_PASSPHRASE_ENV: &str = "CONSOLESWORK_SSH_KEY_PASSPHRASE";
+const VAULT_ASKPASS_ENV: &str = "CONSOLESWORK_ASKPASS";
+
+/// Шаг 2: начало скрипта под ssh-agent, команда консоли дописывается после `exec`.
+/// Ключ — в `ssh-add -` через stdin. Passphrase задана — через askpass; нет —
+/// ssh-add спросит её в терминале (`never`: askpass в окружении может быть
+/// настроен на пароль сервера). Секреты убираются из окружения до запуска ssh.
+const VAULT_LOADER: &str = r#"if [ -n "$CONSOLESWORK_SSH_KEY_PASSPHRASE" ]; then CONSOLESWORK_ASKPASS_SECRET="$CONSOLESWORK_SSH_KEY_PASSPHRASE" SSH_ASKPASS="$CONSOLESWORK_ASKPASS" SSH_ASKPASS_REQUIRE=force DISPLAY="${DISPLAY:-dummy}" ssh-add -q - < "$CONSOLESWORK_SSH_KEY_FIFO"; else SSH_ASKPASS_REQUIRE=never ssh-add -q - < "$CONSOLESWORK_SSH_KEY_FIFO"; fi || echo "consoles.work: the SSH key from the app vault was not loaded (wrong passphrase?)" >&2
+unset CONSOLESWORK_SSH_KEY_FIFO CONSOLESWORK_SSH_KEY_PASSPHRASE CONSOLESWORK_ASKPASS
+exec "#;
+
+/// Шаг 4: папка каналов с ключами внутри папки приложения; чистится при старте
+const VAULT_FIFO_DIR: &str = "run";
+
+/// Шаг 4: сколько ждём, пока обёртка откроет канал (обычно — миллисекунды), и как часто проверяем
+const VAULT_FIFO_WAIT: Duration = Duration::from_secs(30);
+const VAULT_FIFO_POLL: Duration = Duration::from_millis(20);
 
 /// Файлы с секретами, которые старые версии оставляли в /tmp
 const LEGACY_SECRET_PREFIXES: [&str; 4] =
@@ -73,6 +111,8 @@ pub struct SpawnRequest {
     pub ssh_key_path: String,
     pub ssh_passphrase: String,
     pub ssh_password: String,
+    /// Ключ из хранилища приложения; задан — `ssh_key_path` не используется
+    pub ssh_key_id: String,
 }
 
 type Sessions = Arc<Mutex<HashMap<u32, PtySession>>>;
@@ -105,21 +145,29 @@ pub fn init(app_handle: AppHandle) {
 
     remove_legacy_secrets(Path::new("/tmp"));
 
+    // Каналы ключей от прошлого запуска (приложение упало) — пустые, но не нужны
+    let _ = std::fs::remove_dir_all(crate::db::app_dir().join(VAULT_FIFO_DIR));
+
     println!("PTY manager initialized");
 }
 
 pub fn spawn(req: SpawnRequest) -> Result<u32, String> {
-    // 1. Ключ с passphrase — в ssh-agent заранее.
-    if !req.ssh_passphrase.is_empty() {
+    // 1. Ключ консоли: из хранилища — ключ и канал для него; файл с passphrase — в ssh-agent заранее.
+    let vault_key = (!req.ssh_key_id.is_empty()).then(|| VaultKey::prepare(&req.ssh_key_id)).transpose()?;
+
+    if vault_key.is_none() && !req.ssh_passphrase.is_empty() {
         add_key_to_agent(&req.ssh_key_path, &req.ssh_passphrase);
     }
 
-    // 2. PTY и команда консоли.
+    // 2. PTY и команда консоли; с ключом из хранилища — под своим ssh-agent.
     let pair = native_pty_system().openpty(INITIAL_SIZE).map_err(|e| e.to_string())?;
 
     let shell = if req.shell.is_empty() { default_shell() } else { req.shell };
 
-    let mut cmd = shell_command(&shell);
+    let mut cmd = match &vault_key {
+        Some(key) => vault_agent_command(&shell, &key.fifo, &req.ssh_passphrase),
+        None => shell_command(&shell),
+    };
 
     if !req.cwd.is_empty() {
         cmd.cwd(&req.cwd);
@@ -150,7 +198,12 @@ pub fn spawn(req: SpawnRequest) -> Result<u32, String> {
 
     // 5. Запуск; сессия регистрируется до потока вывода, чтобы мгновенно
     // завершившийся процесс не оставил её в карте навсегда.
-    pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    // Не запустилось — канал ключа удаляется вместе с vault_key
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+
+    if let Some(key) = vault_key {
+        key.feed();
+    }
 
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
@@ -162,7 +215,7 @@ pub fn spawn(req: SpawnRequest) -> Result<u32, String> {
         .map_err(|e| e.to_string())?
         .insert(id, PtySession { writer, master: pair.master });
 
-    std::thread::spawn(move || forward_output(id, reader));
+    std::thread::spawn(move || forward_output(id, reader, child));
 
     println!("PTY session {} started: shell={}", id, shell);
 
@@ -297,6 +350,123 @@ fn shell_command(shell: &str) -> CommandBuilder {
     cmd
 }
 
+/// Шаги 2 и 4: команда консоли под собственным ssh-agent — он завершится вместе
+/// с ней. Ключ обёртка читает из канала; passphrase — через askpass, если он есть.
+fn vault_agent_command(shell: &str, fifo: &Path, passphrase: &str) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new("ssh-agent");
+
+    cmd.args(["sh", "-c", &format!("{VAULT_LOADER}{shell}")]);
+
+    cmd.env(VAULT_FIFO_ENV, fifo);
+
+    if let Some(askpass) = askpass_script().filter(|_| !passphrase.is_empty()) {
+        cmd.env(VAULT_ASKPASS_ENV, askpass);
+        cmd.env(VAULT_PASSPHRASE_ENV, passphrase);
+    }
+
+    cmd
+}
+
+/// Шаги 1, 4 и 5: ключ из хранилища и одноразовый канал, через который его
+/// прочитает ssh-add в обёртке. Канал удаляется, когда значение уходит из
+/// памяти: ключ записан, запуск не состоялся или обёртка не открыла канал.
+struct VaultKey {
+    key: String,
+    fifo: PathBuf,
+}
+
+impl VaultKey {
+    /// Шаг 1: ключ из базы и пустой канал для него. На Windows ssh-agent — служба,
+    /// запускать его на сессию нельзя
+    fn prepare(id: &str) -> Result<Self, String> {
+        if !cfg!(unix) {
+            return Err("vaultUnsupported".into());
+        }
+
+        let key = crate::ssh_vault::launch_key(id)?;
+
+        let fifo = make_fifo(&crate::db::app_dir().join(VAULT_FIFO_DIR))?;
+
+        Ok(Self { key, fifo })
+    }
+
+    /// Шаг 5: в фоне дождаться, пока обёртка откроет канал, записать ключ, удалить канал
+    fn feed(self) {
+        std::thread::spawn(move || {
+            // Не дождались или запись оборвалась — ssh-add сообщит в терминале, что ключ не загружен
+            let _ = write_to_fifo(&self.fifo, self.key.as_bytes(), VAULT_FIFO_WAIT);
+        });
+    }
+}
+
+impl Drop for VaultKey {
+    fn drop(&mut self) {
+        // Канала уже нет — не страшно; данных в нём нет в любом случае
+        let _ = std::fs::remove_file(&self.fifo);
+    }
+}
+
+/// Шаг 1: новый именованный канал с правами 600 в папке с правами 700
+#[cfg(unix)]
+fn make_fifo(dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+
+    crate::ssh_keys::set_mode(dir, 0o700)?;
+
+    let path = dir.join(format!("{}.key", uuid::Uuid::new_v4()));
+
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+
+    // SAFETY: c_path — валидная C-строка, живёт до конца вызова
+    if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+
+    Ok(path)
+}
+
+#[cfg(not(unix))]
+fn make_fifo(_dir: &Path) -> Result<PathBuf, String> {
+    Err("vaultUnsupported".into())
+}
+
+/// Шаг 5: открыть канал на запись, когда его откроет читатель (до `wait`), и записать данные.
+/// Открытие без блокировки — иначе поток навсегда зависнет, если читатель так и не придёт.
+#[cfg(unix)]
+fn write_to_fifo(path: &Path, data: &[u8], wait: Duration) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+
+    let deadline = Instant::now() + wait;
+
+    let mut file = loop {
+        let opened = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(path);
+
+        match opened {
+            // Читателя ещё нет
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline => std::thread::sleep(VAULT_FIFO_POLL),
+            other => break other?,
+        }
+    };
+
+    // Дальше — обычная блокирующая запись: большой ключ может не влезть в буфер канала разом
+    // SAFETY: fd открыт и принадлежит file
+    unsafe {
+        let fd = file.as_raw_fd();
+
+        libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) & !libc::O_NONBLOCK);
+    }
+
+    file.write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_to_fifo(_path: &Path, _data: &[u8], _wait: Duration) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Шаг 3: LANG, LC_CTYPE и TERM, которых нет в переменных консоли.
 /// LANG из системы берём, только если он сам UTF-8: при LANG=C/POSIX/en_US
 /// утилиты (ls, git, mc) выводят '?' вместо не-ASCII.
@@ -316,8 +486,8 @@ fn env_defaults(env_vars: &HashMap<String, String>) -> Vec<(&'static str, String
     defaults.into_iter().filter(|(key, _)| !env_vars.contains_key(*key)).collect()
 }
 
-/// Шаг 5: пересылать вывод на фронт, пока процесс жив; затем убрать сессию и сообщить о выходе
-fn forward_output(id: u32, mut reader: Box<dyn Read + Send>) {
+/// Шаг 5: пересылать вывод на фронт, пока процесс жив; затем убрать сессию, сообщить о выходе и забрать процесс
+fn forward_output(id: u32, mut reader: Box<dyn Read + Send>, mut child: Box<dyn portable_pty::Child + Send + Sync>) {
     let app = app_handle();
 
     let emit = |data: String| {
@@ -354,6 +524,11 @@ fn forward_output(id: u32, mut reader: Box<dyn Read + Send>) {
     }
 
     app.emit("pty-exit", id).ok();
+
+    // PTY закрыт — процесс завершился или получил SIGHUP; забираем его, иначе он
+    // остаётся зомби до выхода из приложения, а ssh-agent сессии (ключ из
+    // хранилища) завершается, только когда его родителя больше нет. Код выхода не нужен
+    let _ = child.wait();
 }
 
 /// Шаг 5: достаёт из буфера всё, что уже является валидным UTF-8, оставляя
@@ -476,6 +651,103 @@ mod tests {
             .unwrap();
 
         assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{secret}\n"));
+
+        // Повтор после неверной passphrase — отказ, а не та же строка снова
+        let retry = std::process::Command::new(&script)
+            .arg("Bad passphrase, try again for (stdin):")
+            .env(ASKPASS_SECRET_ENV, secret)
+            .output()
+            .unwrap();
+
+        assert!(!retry.status.success());
+        assert!(retry.stdout.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Запустить VAULT_LOADER под ssh-agent, как это делает spawn, с `ssh-add -l` вместо ssh;
+    /// ключ — через канал. None — ssh-agent в системе нет, проверять нечем.
+    #[cfg(unix)]
+    fn run_vault_loader(dir: &Path, key: &str, passphrase: &str, askpass: &Path) -> Option<std::process::Output> {
+        let vault = VaultKey { key: key.to_string(), fifo: make_fifo(&dir.join("run")).unwrap() };
+
+        let built = vault_agent_command("ssh-add -l", &vault.fifo, "");
+
+        let argv = built.get_argv();
+
+        // Глобальный askpass в тестах не записан — передаём свой
+        let mut cmd = std::process::Command::new(&argv[0]);
+
+        cmd.args(&argv[1..])
+            .envs(built.iter_extra_env_as_str())
+            .env(VAULT_ASKPASS_ENV, askpass)
+            .env(VAULT_PASSPHRASE_ENV, passphrase)
+            .env_remove("SSH_AUTH_SOCK")
+            .stdin(std::process::Stdio::null());
+
+        let fifo = vault.fifo.clone();
+
+        let child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
+
+        vault.feed();
+
+        let out = child.wait_with_output().ok()?;
+
+        // Ключ прочитан — канала больше нет
+        std::thread::sleep(Duration::from_millis(100));
+
+        assert!(!fifo.exists());
+
+        Some(out)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vault_loader_adds_key_to_session_agent_and_gives_up_on_wrong_passphrase() {
+        use ssh_key::{Algorithm, LineEnding, PrivateKey};
+
+        let dir = test_dir("vault");
+        let askpass = write_askpass_script(&dir.join("askpass.sh")).unwrap();
+
+        let mut rng = rand::rngs::OsRng;
+
+        let key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
+        let encrypted = key.encrypt(&mut rng, "right pass").unwrap();
+        let text = encrypted.to_openssh(LineEnding::LF).unwrap().to_string();
+
+        // Верная passphrase — в агенте сессии ровно этот ключ
+        let Some(ok) = run_vault_loader(&dir, &text, "right pass", &askpass) else { return };
+
+        let listed = String::from_utf8_lossy(&ok.stdout).into_owned();
+
+        assert!(listed.contains(&key.public_key().fingerprint(Default::default()).to_string()), "{listed}");
+
+        // Неверная — сообщение и пустой агент, без бесконечного переспрашивания
+        let bad = run_vault_loader(&dir, &text, "wrong", &askpass).unwrap();
+
+        assert!(String::from_utf8_lossy(&bad.stderr).contains("was not loaded"));
+        assert!(!String::from_utf8_lossy(&bad.stdout).contains("ED25519"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Никто не открыл канал — запись сдаётся по таймауту, канал удаляется
+    #[cfg(unix)]
+    #[test]
+    fn fifo_without_reader_times_out_and_is_removed() {
+        let dir = test_dir("fifo");
+
+        let vault = VaultKey { key: "k".into(), fifo: make_fifo(&dir).unwrap() };
+
+        let err = write_to_fifo(&vault.fifo, b"k", Duration::from_millis(100)).unwrap_err();
+
+        assert_eq!(err.raw_os_error(), Some(libc::ENXIO));
+
+        let fifo = vault.fifo.clone();
+
+        drop(vault);
+
+        assert!(!fifo.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

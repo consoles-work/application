@@ -377,7 +377,7 @@ fn parse_private(path: &Path) -> Result<PrivatePart, &'static str> {
 }
 
 /// Формат приватного ключа и признак шифрования. None — файл не похож на приватный ключ.
-fn private_info(text: &str) -> Option<(&'static str, Option<bool>)> {
+pub(crate) fn private_info(text: &str) -> Option<(&'static str, Option<bool>)> {
     let head = text.lines().find(|l| !l.trim().is_empty())?.trim();
 
     if head == "-----BEGIN OPENSSH PRIVATE KEY-----" {
@@ -410,7 +410,7 @@ fn private_info(text: &str) -> Option<(&'static str, Option<bool>)> {
 
 /// Заголовок `openssh-key-v1`: шифр ("none" — без passphrase) и блоб публичного ключа.
 /// Публичная часть в этом формате не шифруется — отпечаток есть и без `.pub`.
-fn openssh_header(text: &str) -> Option<(String, Vec<u8>)> {
+pub(crate) fn openssh_header(text: &str) -> Option<(String, Vec<u8>)> {
     let body: String = text.lines().filter(|l| !l.starts_with("-----")).collect();
 
     let raw = b64_decode(&body);
@@ -432,7 +432,7 @@ fn openssh_header(text: &str) -> Option<(String, Vec<u8>)> {
 
 /// Шаг 3 inspect: строка .pub `<алгоритм> <base64-блоб> [комментарий]` → (строка, блоб, комментарий).
 /// None — блоб не разобрался.
-fn parse_public(text: &str) -> Option<(String, Vec<u8>, String)> {
+pub(crate) fn parse_public(text: &str) -> Option<(String, Vec<u8>, String)> {
     let line = text.lines().find(|l| !l.trim().is_empty() && !l.starts_with('#')).unwrap_or("").trim();
 
     let mut parts = line.splitn(3, char::is_whitespace);
@@ -449,7 +449,7 @@ fn parse_public(text: &str) -> Option<(String, Vec<u8>, String)> {
 }
 
 /// Тип, длина, отпечаток и randomart по блобу публичного ключа; строка ключа — если её ещё нет
-fn fill_from_blob(key: &mut SshKeyFile, blob: &[u8]) {
+pub(crate) fn fill_from_blob(key: &mut SshKeyFile, blob: &[u8]) {
     use sha2::{Digest, Sha256};
 
     let hash = Sha256::digest(blob);
@@ -822,24 +822,24 @@ fn write_new(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn with_create_mode(opts: &mut std::fs::OpenOptions, mode: u32) {
+pub(crate) fn with_create_mode(opts: &mut std::fs::OpenOptions, mode: u32) {
     use std::os::unix::fs::OpenOptionsExt;
 
     opts.mode(mode);
 }
 
 #[cfg(not(unix))]
-fn with_create_mode(_opts: &mut std::fs::OpenOptions, _mode: u32) {}
+pub(crate) fn with_create_mode(_opts: &mut std::fs::OpenOptions, _mode: u32) {}
 
 #[cfg(unix)]
-fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
 }
 
 #[cfg(not(unix))]
-fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
+pub(crate) fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
     Err("not supported on this platform".into())
 }
 
@@ -861,7 +861,7 @@ fn modified_secs(meta: &std::fs::Metadata) -> Option<i64> {
     Some(since_epoch.as_secs() as i64)
 }
 
-fn read_small(p: &Path) -> Option<String> {
+pub(crate) fn read_small(p: &Path) -> Option<String> {
     let meta = std::fs::metadata(p).ok()?;
 
     if !meta.is_file() || meta.len() > MAX_KEY_FILE {
@@ -881,7 +881,7 @@ fn ssh_dir() -> PathBuf {
 
 /// `~` / `~/x` / `%d/x` → абсолютный путь. Относительный путь считаем от домашней папки.
 /// Так же раскрывает пути expandKeyPath в sshAudit.ts — менять вместе.
-fn expand_path(raw: &str) -> PathBuf {
+pub(crate) fn expand_path(raw: &str) -> PathBuf {
     let home = home_dir();
     let raw = raw.trim();
 
@@ -906,14 +906,14 @@ fn display_path(p: &Path) -> String {
 
 /// Путь к приватному ключу по любому из пары: `x.pub` → `x`.
 /// То же делает expandKeyPath в sshAudit.ts — менять вместе.
-fn private_of(p: &Path) -> PathBuf {
+pub(crate) fn private_of(p: &Path) -> PathBuf {
     match p.to_string_lossy().strip_suffix(".pub") {
         Some(base) => PathBuf::from(base),
         None => p.to_path_buf(),
     }
 }
 
-fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(format!("{}{}", p.to_string_lossy(), suffix))
 }
 

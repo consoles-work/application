@@ -4,13 +4,14 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Ban } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore";
-import type { ConsoleConfig, ConsoleFields, QuickCommandColor, SshKeyFile, Workspace } from "../../types";
+import type { ConsoleConfig, ConsoleFields, QuickCommandColor, SshKeyFile, StoredSshKey, Workspace } from "../../types";
 import { CopyConnectionButton } from "../CopyConnectionButton";
 import { UnderlineTabs } from "../UnderlineTabs";
 import { SuggestInput, type SuggestOption } from "../SuggestInput";
 import { QUICK_COMMAND_COLORS } from "../../lib/quickCommandColors";
 import { CONSOLE_ICONS, ConsoleIconTile } from "../../lib/consoleIcons";
-import { inspectSshKey } from "../../lib/tauriCommands";
+import { importSshKey, inspectSshKey } from "../../lib/tauriCommands";
+import { consoleStoredKey, vaultErrorText } from "../../lib/sshVault";
 import { permsTooOpen, formatMode } from "../../lib/sshAudit";
 import { allConsoles } from "../../lib/tree";
 import { useEscape } from "../../hooks/useEscape";
@@ -27,6 +28,8 @@ export interface ConsoleFormValues {
   sshPort: string;
   sshUser: string;
   sshKeyPath: string;
+  /** Ключ из хранилища приложения; задан — путь к файлу не используется */
+  sshKeyId: string;
   sshExtraArgs: string;
   sshPassphrase: string;
   sshPassword: string;
@@ -47,6 +50,7 @@ export function consoleFormValues(con?: ConsoleConfig): ConsoleFormValues {
     sshPort: String(con?.sshPort || 22),
     sshUser: con?.sshUser ?? "",
     sshKeyPath: con?.sshKeyPath ?? "",
+    sshKeyId: con?.sshKeyId ?? "",
     sshExtraArgs: con?.sshExtraArgs ?? "",
     sshPassphrase: con?.sshPassphrase ?? "",
     sshPassword: con?.sshPassword ?? "",
@@ -66,7 +70,8 @@ export function consoleFields(v: ConsoleFormValues): ConsoleFields {
     sshHost: v.sshHost.trim(),
     sshPort: parseInt(v.sshPort) || 22,
     sshUser: v.sshUser.trim(),
-    sshKeyPath: v.sshKeyPath.trim(),
+    sshKeyPath: v.sshKeyId ? "" : v.sshKeyPath.trim(),
+    sshKeyId: v.sshKeyId,
     sshExtraArgs: v.sshExtraArgs.trim(),
     sshPassphrase: v.sshPassphrase,
     sshPassword: v.sshPassword,
@@ -78,6 +83,9 @@ export function consoleFields(v: ConsoleFormValues): ConsoleFields {
 }
 
 type Tab = "main" | "startup" | "info" | "look";
+
+/** Откуда ключ консоли: файл на диске или хранилище приложения */
+type KeySource = "file" | "vault";
 
 interface Props {
   title: string;
@@ -116,8 +124,13 @@ const KEY_INSPECT_DELAY_MS = 400;
  * Сохранение:
  *  1. Без имени — на вкладку «Основное», ничего не сохраняем.
  *  2. SSH без хоста — туда же, с тостом.
- *  3. Сохраняет владелец формы (onSubmit). Успех — форма закрывается; ошибка —
- *     тост, форма остаётся с введёнными значениями.
+ *  3. Сохраняет владелец формы (onSubmit) — с ключом из выбранного источника:
+ *     другой источник очищается. Успех — форма закрывается; ошибка — тост,
+ *     форма остаётся с введёнными значениями.
+ * Ключ: файл на диске или хранилище приложения (переключатель у поля). «В
+ * хранилище» импортирует файл из поля (пустое поле — выбор файла) и выбирает
+ * его для консоли; тот же ключ уже там — выбирается он. Переключение
+ * источников ничего не стирает, пока форма не сохранена.
  * Под полем ключа — что видно о файле ключа локально (есть ли, права, passphrase).
  * В поле хостинга — подсказки из уже введённых у других консолей.
  */
@@ -134,7 +147,12 @@ export function ConsoleForm({ title, initial, submitLabel, submittingLabel, exis
   const { workspaces, showToast } = useAppStore();
   const { t } = useTranslation();
 
-  const [keyInfo, setKeyInfo] = useState<SshKeyFile | null>(null);
+  const [keySource, setKeySource] = useState<KeySource>(initial.sshKeyId ? "vault" : "file");
+
+  // Ключ из выбранного источника — его сохраняем и копируем
+  const chosen = withKeySource(v, keySource);
+
+  const hasKey = chosen.sshKeyPath.trim() !== "" || chosen.sshKeyId !== "";
 
   useEffect(() => {
     if (autoFocusName) nameRef.current?.focus();
@@ -142,46 +160,7 @@ export function ConsoleForm({ title, initial, submitLabel, submittingLabel, exis
 
   useEscape(onClose);
 
-  // Сведения о файле ключа — после паузы в наборе; ответ на старый путь отбрасываем
-  useEffect(() => {
-    const path = v.sshKeyPath.trim();
-
-    if (v.connectionType !== "ssh" || !path) {
-      setKeyInfo(null);
-
-      return;
-    }
-
-    let cancelled = false;
-
-    const timer = setTimeout(() => {
-      inspectSshKey(path)
-        .then((k) => {
-          if (!cancelled) setKeyInfo(k);
-        })
-        // Подсказка необязательна: не прочитали — её просто нет
-        .catch((e) => console.warn("inspect ssh key", e));
-    }, KEY_INSPECT_DELAY_MS);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [v.sshKeyPath, v.connectionType]);
-
-  const hints = keyInfo ? keyHints(keyInfo, v.sshPassphrase, t) : [];
-
   const hostingOptions = useMemo(() => hostingSuggestions(workspaces), [workspaces]);
-
-  const handleBrowseKey = async () => {
-    try {
-      const selected = await openDialog({ multiple: false, directory: false });
-
-      if (typeof selected === "string") set("sshKeyPath", selected);
-    } catch (e) {
-      showToast("error", t("dialogs.toastFileSelectError", { error: e }));
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,11 +180,11 @@ export function ConsoleForm({ title, initial, submitLabel, submittingLabel, exis
       return;
     }
 
-    // 3. Сохранение.
+    // 3. Сохранение: ключ — только из выбранного источника.
     setLoading(true);
 
     try {
-      await onSubmit(v);
+      await onSubmit(chosen);
 
       onClose();
     } catch (err) {
@@ -312,24 +291,10 @@ export function ConsoleForm({ title, initial, submitLabel, submittingLabel, exis
                     </div>
                   </div>
 
-                  <div>
-                    <div className="text-2xs text-text-primary mb-1">{t("dialogs.sshKey")}</div>
-                    <div className="flex gap-2">
-                      <input value={v.sshKeyPath} onChange={(e) => set("sshKeyPath", e.target.value)}
-                        placeholder="~/.ssh/id_rsa" className={`${boxInputCls} flex-1`} />
-                      <button type="button" onClick={handleBrowseKey} className={sideBtnCls}>
-                        {t("common.browse")}
-                      </button>
-                    </div>
-                    {hints.map((h) => (
-                      <div key={h.text} className={`text-2xs mt-1 ${HINT_TONE_CLS[h.tone]}`}>
-                        {h.text}
-                      </div>
-                    ))}
-                  </div>
+                  <SshKeyField v={v} set={set} source={keySource} onSourceChange={setKeySource} />
 
                   {/* Passphrase — только когда выбран ключ */}
-                  {v.sshKeyPath.trim() !== "" && (
+                  {hasKey && (
                     <div>
                       <div className="text-2xs text-text-primary mb-1">{t("dialogs.sshPassphrase")} <span className="opacity-50">{t("dialogs.sshPassphraseNote")}</span></div>
                       <div className="flex gap-2">
@@ -357,7 +322,8 @@ export function ConsoleForm({ title, initial, submitLabel, submittingLabel, exis
                         sshHost: v.sshHost,
                         sshPort: parseInt(v.sshPort) || 22,
                         sshUser: v.sshUser,
-                        sshKeyPath: v.sshKeyPath,
+                        sshKeyPath: chosen.sshKeyPath,
+                        sshKeyId: chosen.sshKeyId,
                         sshExtraArgs: v.sshExtraArgs,
                       }}
                     />
@@ -529,6 +495,156 @@ export function ConsoleForm({ title, initial, submitLabel, submittingLabel, exis
 }
 
 /**
+ * Поле ключа SSH-консоли: источник (файл на диске / хранилище приложения),
+ * сам ключ и подсказки под ним. Для файла — что видно о нём локально (после
+ * паузы в наборе; ответ на старый путь отбрасывается). «В хранилище» —
+ * импорт файла из поля или выбранного в диалоге, ключ сразу выбирается.
+ */
+function SshKeyField({
+  v,
+  set,
+  source,
+  onSourceChange,
+}: {
+  v: ConsoleFormValues;
+  set: <K extends keyof ConsoleFormValues>(key: K, value: ConsoleFormValues[K]) => void;
+  source: KeySource;
+  onSourceChange: (source: KeySource) => void;
+}) {
+  const { storedSshKeys, addStoredSshKey, showToast } = useAppStore();
+  const { t } = useTranslation();
+  const [keyInfo, setKeyInfo] = useState<SshKeyFile | null>(null);
+  const [importing, setImporting] = useState(false);
+
+  const storedKey = consoleStoredKey(v, storedSshKeys);
+
+  // Сведения о файле ключа — после паузы в наборе; ответ на старый путь отбрасываем
+  useEffect(() => {
+    const path = v.sshKeyPath.trim();
+
+    if (source !== "file" || !path) {
+      setKeyInfo(null);
+
+      return;
+    }
+
+    let cancelled = false;
+
+    const timer = setTimeout(() => {
+      inspectSshKey(path)
+        .then((k) => {
+          if (!cancelled) setKeyInfo(k);
+        })
+        // Подсказка необязательна: не прочитали — её просто нет
+        .catch((e) => console.warn("inspect ssh key", e));
+    }, KEY_INSPECT_DELAY_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [v.sshKeyPath, source]);
+
+  const fileHints = keyInfo ? keyHints(keyInfo, v.sshPassphrase, t) : [];
+
+  const hints = source === "file" ? fileHints : storedKeyHints(v, storedKey, t);
+
+  const handleBrowseKey = async () => {
+    try {
+      const selected = await chooseFile();
+
+      if (selected) set("sshKeyPath", selected);
+    } catch (e) {
+      showToast("error", t("dialogs.toastFileSelectError", { error: e }));
+    }
+  };
+
+  // Ключ — в хранилище приложения и сразу консоли
+  const handleImportKey = async () => {
+    const typed = source === "file" ? v.sshKeyPath.trim() : "";
+
+    const known = new Set(storedSshKeys.map((k) => k.id));
+
+    setImporting(true);
+
+    try {
+      const path = typed || (await chooseFile());
+
+      if (!path) return;
+
+      const key = await importSshKey(path);
+
+      addStoredSshKey(key);
+
+      set("sshKeyId", key.id);
+
+      onSourceChange("vault");
+
+      showToast("success", t(known.has(key.id) ? "sshVault.alreadyStored" : "sshVault.importedForConsole", { name: key.name }));
+    } catch (e) {
+      showToast("error", vaultErrorText(e, t));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="flex items-end justify-between gap-3 mb-1.5">
+        <div className="text-2xs text-text-primary">{t("dialogs.sshKey")}</div>
+        <div className="w-48">
+          <UnderlineTabs
+            tabs={[
+              { id: "file" as const, label: t("sshVault.sourceFile") },
+              { id: "vault" as const, label: t("sshVault.sourceVault"), marked: v.sshKeyId !== "" },
+            ]}
+            active={source}
+            onChange={onSourceChange}
+          />
+        </div>
+      </div>
+      {source === "file" && (
+        <div className="flex gap-2">
+          <input value={v.sshKeyPath} onChange={(e) => set("sshKeyPath", e.target.value)}
+            placeholder="~/.ssh/id_rsa" className={`${boxInputCls} flex-1`} />
+          <button type="button" onClick={handleBrowseKey} className={sideBtnCls}>
+            {t("common.browse")}
+          </button>
+          <button type="button" onClick={handleImportKey} disabled={importing} className={sideBtnCls}
+            title={t("sshVault.importHint")}>
+            {t("sshVault.toVault")}
+          </button>
+        </div>
+      )}
+      {source === "vault" && (
+        <div className="flex gap-2">
+          <select value={v.sshKeyId} onChange={(e) => set("sshKeyId", e.target.value)}
+            className={`${boxInputCls} flex-1 min-w-0`}>
+            <option value="">
+              {storedSshKeys.length > 0 ? t("sshVault.pickPlaceholder") : t("sshVault.emptyPlaceholder")}
+            </option>
+            {/* Ключ удалён из хранилища, а консоль ещё на него ссылается */}
+            {v.sshKeyId && !storedKey && <option value={v.sshKeyId}>{t("sshVault.missingOption")}</option>}
+            {storedSshKeys.map((k) => (
+              <option key={k.id} value={k.id}>{storedKeyLabel(k)}</option>
+            ))}
+          </select>
+          <button type="button" onClick={handleImportKey} disabled={importing} className={sideBtnCls}
+            title={t("sshVault.importHint")}>
+            {t("sshVault.importFile")}
+          </button>
+        </div>
+      )}
+      {hints.map((h) => (
+        <div key={h.text} className={`text-2xs mt-1 ${HINT_TONE_CLS[h.tone]}`}>
+          {h.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Что видно о ключе локально: файла нет / есть только .pub / права шире 600 /
  * ключ без passphrase / passphrase нужна, а не задана (и ключа нет в агенте).
  */
@@ -544,6 +660,43 @@ function keyHints(key: SshKeyFile, passphrase: string, t: TFunction): { text: st
   ];
 
   return hints.filter((h): h is { text: string; tone: HintTone } => !!h);
+}
+
+/**
+ * Подсказки к ключу из хранилища: ключ удалён / без passphrase / passphrase
+ * не задана — её спросят в терминале при подключении.
+ */
+function storedKeyHints(v: ConsoleFormValues, key: StoredSshKey | undefined, t: TFunction): { text: string; tone: HintTone }[] {
+  if (!v.sshKeyId) return [{ text: t("sshVault.hintVault"), tone: "muted" }];
+
+  if (!key) return [{ text: t("sshVault.hintMissing"), tone: "red" }];
+
+  const hints: ({ text: string; tone: HintTone } | false)[] = [
+    { text: `${key.fingerprint}${key.comment ? ` · ${key.comment}` : ""}`, tone: "muted" },
+    key.encrypted === false && { text: t("sshKeys.hintNoPassphrase"), tone: "amber" },
+    key.encrypted === true && !v.sshPassphrase && { text: t("sshVault.hintAskPassphrase"), tone: "muted" },
+  ];
+
+  return hints.filter((h): h is { text: string; tone: HintTone } => !!h);
+}
+
+/** Значения формы с ключом только из выбранного источника — другой очищается */
+function withKeySource(v: ConsoleFormValues, source: KeySource): ConsoleFormValues {
+  return source === "file" ? { ...v, sshKeyId: "" } : { ...v, sshKeyPath: "" };
+}
+
+/** Строка ключа в списке выбора: имя, тип и длина */
+function storedKeyLabel(k: StoredSshKey): string {
+  const type = [k.keyType, k.bits && k.keyType !== "ED25519" ? k.bits : ""].filter(Boolean).join(" ");
+
+  return type ? `${k.name} · ${type}` : k.name;
+}
+
+/** Выбор файла ключа; отменили — пустая строка */
+async function chooseFile(): Promise<string> {
+  const selected = await openDialog({ multiple: false, directory: false });
+
+  return typeof selected === "string" ? selected : "";
 }
 
 /** Уже использованные хостинги: без дублей с точностью до регистра, по алфавиту, со счётчиком */

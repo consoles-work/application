@@ -5,7 +5,7 @@
 // Rust принимает их в snake_case (serde).
 
 import { invoke } from "@tauri-apps/api/core";
-import type { Workspace, Project, ConsoleConfig, QuickCommand, WikiPage, AiSession, AiMessage, SshKeyFile, SshKeysReport, SpawnPtyRequest, ProjectFields, ConsoleFields, TreeNodeType } from "../types";
+import type { Workspace, Project, ConsoleConfig, QuickCommand, WikiPage, AiSession, AiMessage, SshKeyFile, SshKeysReport, SpawnPtyRequest, StoredSshKey, ProjectFields, ConsoleFields, TreeNodeType } from "../types";
 
 export interface DbInfo {
   path: string;
@@ -248,6 +248,7 @@ export interface ImportPreview {
   aiMessageCount: number;
   settingsCount: number;
   globalQuickCount: number;
+  sshKeyCount: number;
   hasPassword: boolean;
 }
 
@@ -255,6 +256,8 @@ export interface ImportPreview {
 export interface ImportResult {
   globalQuickAdded: number;
   globalQuickSkipped: number;
+  sshKeysAdded: number;
+  sshKeysExisting: number; // уже были в хранилище (тот же отпечаток)
 }
 
 export async function saveTextFile(filePath: string, content: string): Promise<void> {
@@ -268,6 +271,7 @@ export interface ExportSections {
   ai: boolean;
   settings: boolean;
   globalQuick: boolean;
+  sshKeys: boolean;
 }
 
 /** `workspaceIds` не задан — все воркспейсы */
@@ -403,4 +407,28 @@ export async function fixSshPermissions(path: string): Promise<void> {
 
 export async function generateSshKey(name: string, comment: string, passphrase: string): Promise<SshKeyFile> {
   return invoke<SshKeyFile>("generate_ssh_key", { name, comment, passphrase });
+}
+
+// ── Хранилище SSH-ключей приложения (ssh_vault.rs) ──
+
+export async function listStoredSshKeys(): Promise<StoredSshKey[]> {
+  return invoke<StoredSshKey[]>("list_stored_ssh_keys");
+}
+
+/** Импорт ключа из файла; тот же ключ уже в хранилище — вернётся он. Ошибка — код (sshVault.err.<код>) */
+export async function importSshKey(path: string): Promise<StoredSshKey> {
+  return invoke<StoredSshKey>("import_ssh_key", { path });
+}
+
+export async function renameStoredSshKey(id: string, name: string): Promise<void> {
+  return invoke("rename_stored_ssh_key", { id, name });
+}
+
+/** Консоли с этим ключом бэкенд оставляет без ключа */
+export async function deleteStoredSshKey(id: string): Promise<void> {
+  return invoke("delete_stored_ssh_key", { id });
+}
+
+export async function saveStoredSshKey(id: string, path: string): Promise<void> {
+  return invoke("save_stored_ssh_key", { id, path });
 }

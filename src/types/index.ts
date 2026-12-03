@@ -58,6 +58,7 @@ export interface ConsoleConfig {
   quickCommands?: QuickCommand[]; // кнопки быстрых команд под терминалом
   icon?: string; // ключ иконки из CONSOLE_ICONS, пусто — по типу подключения
   color?: QuickCommandColor; // цвет иконки (та же палитра, что у быстрых команд), пусто — обычный
+  sshKeyId?: string; // ключ из хранилища приложения (StoredSshKey.id); задан — sshKeyPath не используется
 }
 
 /** Поля консоли из диалога создания / настроек — зеркало `ConsoleFields` в commands.rs */
@@ -77,6 +78,7 @@ export type ConsoleFields = Pick<
   | "hosting"
   | "icon"
   | "color"
+  | "sshKeyId"
 >;
 
 export interface QuickCommand {
@@ -131,6 +133,7 @@ export interface SpawnPtyRequest {
   sshKeyPath?: string;
   sshPassphrase?: string;
   sshPassword?: string;
+  sshKeyId?: string;
 }
 
 // ── Типы ──
@@ -199,6 +202,22 @@ export interface SshKeyFile {
   modified: number | null; // секунды unix
   randomart: string;
   error: string;
+}
+
+/** Ключ из хранилища приложения, без приватной части — зеркало `StoredSshKey` в ssh_vault.rs */
+export interface StoredSshKey {
+  id: string;
+  name: string;
+  createdAt: string;
+  publicKeyPath: string;   // публичный ключ для `-i` в ssh-команде; файл пишет бэкенд при запуске консоли
+  keyType: string;
+  bits: number;
+  fingerprint: string;
+  comment: string;
+  publicKey: string;
+  encrypted: boolean | null;
+  privateFormat: string;
+  randomart: string;
 }
 
 export interface SshConfigIdentity {

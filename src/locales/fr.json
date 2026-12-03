@@ -329,7 +329,9 @@
     "toastSuccess": "Export sauvegardé avec succès",
     "toastError": "Erreur d'export: {{error}}",
     "includeSettings": "Paramètres de l'application",
-    "includeGlobalQuick": "Commandes rapides globales"
+    "includeGlobalQuick": "Commandes rapides globales",
+    "includeSshKeys": "Clés SSH du coffre ({{count}})",
+    "sshKeysNoPassword": "Le fichier contiendra des clés privées — définissez un mot de passe ci-dessous"
   },
   "import": {
     "title": "Importer les données",
@@ -363,7 +365,11 @@
     "includeGlobalQuick": "Commandes rapides globales",
     "globalQuickMergeHint": "Seules les nouvelles sont ajoutées : les commandes déjà présentes sont ignorées",
     "globalQuickReplaceHint": "La liste actuelle des commandes globales sera remplacée par celle du fichier",
-    "toastSuccessQuick": "Import terminé. Commandes globales ajoutées : {{added}}, doublons ignorés : {{skipped}}"
+    "toastSuccessQuick": "Import terminé. Commandes globales ajoutées : {{added}}, doublons ignorés : {{skipped}}",
+    "statsSshKeys": "Clés SSH",
+    "includeSshKeys": "Clés SSH dans le coffre de l'application",
+    "sshKeysHint": "Les clés déjà présentes ne sont pas dupliquées ; les consoles du fichier retrouvent leurs clés",
+    "toastSshKeys": "Clés SSH ajoutées : {{added}}, déjà présentes : {{existing}}"
   },
   "globalSearch": {
     "placeholder": "Rechercher dans le wiki...",
@@ -906,5 +912,43 @@
         "description": "Espace occupé par les images, conteneurs et volumes"
       }
     }
+  },
+  "sshVault": {
+    "sourceFile": "Fichier",
+    "sourceVault": "Coffre",
+    "toVault": "Vers le coffre",
+    "importFile": "Importer un fichier…",
+    "importHint": "Copier la clé dans la base chiffrée de l'application : elle fonctionne sans le fichier sur le disque et voyage dans les exports chiffrés",
+    "pickPlaceholder": "— choisissez une clé —",
+    "emptyPlaceholder": "Le coffre est vide — importez un fichier",
+    "missingOption": "⚠ clé supprimée du coffre",
+    "hintVault": "La clé est conservée dans la base chiffrée de l'application ; seule sa partie publique est écrite sur le disque lors de la connexion",
+    "hintMissing": "Cette clé n'est plus dans le coffre — choisissez-en une autre ou importez-la à nouveau",
+    "hintAskPassphrase": "La clé a une passphrase — si vous la laissez vide, elle sera demandée dans le terminal à la connexion",
+    "imported": "Clé « {{name}} » ajoutée au coffre de l'application",
+    "importedForConsole": "Clé « {{name}} » ajoutée au coffre et choisie pour cette console. L'application n'a plus besoin du fichier d'origine",
+    "alreadyStored": "Cette clé est déjà dans le coffre (« {{name}} ») — elle a été choisie",
+    "badge": "dans l'app",
+    "location": "coffre de l'application (base chiffrée)",
+    "import": "Vers le coffre de l'app",
+    "saveToFile": "Enregistrer dans un fichier",
+    "saveTitle": "Enregistrer la clé SSH",
+    "saved": "Clé enregistrée : {{path}}",
+    "delete": "Retirer du coffre",
+    "deleteTitle": "Retirer la clé SSH",
+    "deleteConfirm": "Retirer la clé « {{name}} » du coffre de l'application ? Consoles qui l'utilisent : {{count}} — elles resteront sans clé. S'il n'existe pas de copie sur le disque, la clé sera perdue.",
+    "deleted": "Clé « {{name}} » retirée du coffre",
+    "err": {
+      "keyUnreadable": "Impossible de lire le fichier de clé (absent ou trop volumineux)",
+      "notPrivateKey": "Ce n'est pas une clé SSH privée",
+      "puttyKey": "Clé au format PuTTY : convertissez-la d'abord en OpenSSH (puttygen key.ppk -O private-openssh -o key)",
+      "noPublicKey": "Impossible d'obtenir la partie publique de la clé : placez le fichier .pub à côté ou convertissez la clé au format OpenSSH (ssh-keygen -p -f <clé>)",
+      "keyNotFound": "La clé SSH de la console n'est pas dans le coffre de l'application — choisissez une clé dans les réglages de la console",
+      "vaultUnsupported": "Les clés du coffre de l'application ne sont pas encore prises en charge sur ce système",
+      "emptyName": "Le nom de la clé ne peut pas être vide"
+    },
+    "rename": "Renommer",
+    "renamePlaceholder": "Nom de la clé",
+    "renamed": "Clé renommée : « {{name}} »"
   }
 }

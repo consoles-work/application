@@ -3,7 +3,7 @@
 // ══════════════════════════════════════════════════════════════════
 //
 // Всё, что приложение хранит: дерево (воркспейсы → проекты → консоли), wiki,
-// AI-чаты, настройки, статистику. Файл зашифрован SQLCipher; вызывается
+// AI-чаты, настройки, статистику, SSH-ключи хранилища. Файл зашифрован SQLCipher; вызывается
 // командами из commands.rs, экспортом и движками.
 //
 // init — при старте приложения:
@@ -43,6 +43,7 @@ use crate::commands::{
     AiMessage, AiSession, ConsoleConfig, ConsoleFields, DbInfo, Project, ProjectFields, QuickCommand, UsageStat,
     WikiPage, Workspace,
 };
+use crate::ssh_vault::SshKeyRecord;
 
 /// Ключ шифрования БД — встроен в бинарник при компиляции (build.rs).
 /// Задать до сборки: export DB_ENCRYPTION_KEY="random-64-char-string"
@@ -52,7 +53,10 @@ const DB_KEY: &str = env!("DB_ENCRYPTION_KEY");
 const USAGE_KEEP_DAYS: i64 = 31;
 
 /// Колонки консоли — в том же порядке, что читает `console_from_row`
-const CONSOLE_COLUMNS: &str = "id, project_id, name, shell_override, cwd_override, startup_cmd, env_vars, sort_order, is_danger, danger_label, connection_type, ssh_host, ssh_port, ssh_user, ssh_key_path, ssh_extra_args, ssh_passphrase, ssh_password, note, hosting, quick_commands, icon, color";
+const CONSOLE_COLUMNS: &str = "id, project_id, name, shell_override, cwd_override, startup_cmd, env_vars, sort_order, is_danger, danger_label, connection_type, ssh_host, ssh_port, ssh_user, ssh_key_path, ssh_extra_args, ssh_passphrase, ssh_password, note, hosting, quick_commands, icon, color, ssh_key_id";
+
+/// Колонки ключа хранилища — в том же порядке, что читает `ssh_key_from_row`
+const SSH_KEY_COLUMNS: &str = "id, name, private_key, public_key, created_at";
 
 /// Колонки проекта — в том же порядке, что читает `project_from_row`
 const PROJECT_COLUMNS: &str = "id, workspace_id, name, icon, color, path, default_shell, env_vars, sort_order, is_expanded, is_danger, danger_label";
@@ -112,7 +116,19 @@ const SCHEMA: &str = "
         hosting         TEXT NOT NULL DEFAULT '',
         quick_commands  TEXT NOT NULL DEFAULT '[]',
         icon            TEXT NOT NULL DEFAULT '',
-        color           TEXT NOT NULL DEFAULT ''
+        color           TEXT NOT NULL DEFAULT '',
+        ssh_key_id      TEXT NOT NULL DEFAULT ''
+    );
+
+    -- SSH-ключи, импортированные в приложение (ssh_vault.rs). Консоль ссылается
+    -- на ключ через consoles.ssh_key_id; без внешнего ключа — удаление ключа
+    -- само отвязывает консоли.
+    CREATE TABLE IF NOT EXISTS ssh_keys (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        private_key TEXT NOT NULL,
+        public_key  TEXT NOT NULL,
+        created_at  TEXT NOT NULL
     );
 
     -- Wiki pages (привязаны к любому узлу)
@@ -189,6 +205,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE consoles ADD COLUMN quick_commands TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE consoles ADD COLUMN icon TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE consoles ADD COLUMN color TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE consoles ADD COLUMN ssh_key_id TEXT NOT NULL DEFAULT ''",
 ];
 
 /// Шаг 4 init: разовые правки данных, по порядку. Номер последней применённой — `PRAGMA user_version`;
@@ -407,8 +424,8 @@ pub fn update_console_name(id: &str, name: &str) -> Result<(), String> {
 /// Поля из диалога настроек консоли
 pub fn update_console_config_fields(id: &str, f: &ConsoleFields) -> Result<(), String> {
     execute(
-        "UPDATE consoles SET name = ?2, startup_cmd = ?3, connection_type = ?4, ssh_host = ?5, ssh_port = ?6, ssh_user = ?7, ssh_key_path = ?8, ssh_extra_args = ?9, ssh_passphrase = ?10, ssh_password = ?11, note = ?12, hosting = ?13, icon = ?14, color = ?15 WHERE id = ?1",
-        params![id, f.name, f.startup_cmd, f.connection_type, f.ssh_host, f.ssh_port, f.ssh_user, f.ssh_key_path, f.ssh_extra_args, f.ssh_passphrase, f.ssh_password, f.note, f.hosting, f.icon, f.color],
+        "UPDATE consoles SET name = ?2, startup_cmd = ?3, connection_type = ?4, ssh_host = ?5, ssh_port = ?6, ssh_user = ?7, ssh_key_path = ?8, ssh_extra_args = ?9, ssh_passphrase = ?10, ssh_password = ?11, note = ?12, hosting = ?13, icon = ?14, color = ?15, ssh_key_id = ?16 WHERE id = ?1",
+        params![id, f.name, f.startup_cmd, f.connection_type, f.ssh_host, f.ssh_port, f.ssh_user, f.ssh_key_path, f.ssh_extra_args, f.ssh_passphrase, f.ssh_password, f.note, f.hosting, f.icon, f.color, f.ssh_key_id],
     )
 }
 
@@ -644,6 +661,52 @@ pub fn delete_wiki_page_by_id(id: &str) -> Result<(), String> {
 
 pub fn delete_all_wiki_pages() -> Result<(), String> {
     execute("DELETE FROM wiki_pages", [])
+}
+
+// ══════════════════════════════════════════════
+// SSH-ключи в хранилище приложения
+// ══════════════════════════════════════════════
+
+pub fn load_ssh_keys() -> Result<Vec<SshKeyRecord>, String> {
+    let db = conn()?;
+
+    query_all(&db, &format!("SELECT {SSH_KEY_COLUMNS} FROM ssh_keys ORDER BY created_at, name"), [], ssh_key_from_row)
+}
+
+/// None — ключа с таким id нет
+pub fn get_ssh_key(id: &str) -> Result<Option<SshKeyRecord>, String> {
+    let db = conn()?;
+
+    let found = db.query_row(&format!("SELECT {SSH_KEY_COLUMNS} FROM ssh_keys WHERE id = ?1"), params![id], ssh_key_from_row);
+
+    match found {
+        Ok(record) => Ok(Some(record)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn insert_ssh_key(r: &SshKeyRecord) -> Result<(), String> {
+    execute(
+        &format!("INSERT INTO ssh_keys ({SSH_KEY_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5)"),
+        params![r.id, r.name, r.private_key, r.public_key, r.created_at],
+    )
+}
+
+pub fn rename_ssh_key(id: &str, name: &str) -> Result<(), String> {
+    execute("UPDATE ssh_keys SET name = ?2 WHERE id = ?1", params![id, name])
+}
+
+/// Удалить ключ и отвязать консоли — одной транзакцией
+pub fn delete_ssh_key(id: &str) -> Result<(), String> {
+    let mut db = conn()?;
+
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+
+    tx.execute("UPDATE consoles SET ssh_key_id = '' WHERE ssh_key_id = ?1", params![id]).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM ssh_keys WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+
+    tx.commit().map_err(|e| e.to_string())
 }
 
 // ══════════════════════════════════════════════
@@ -902,8 +965,8 @@ fn write_console(db: &Connection, con: &ConsoleConfig) -> Result<(), String> {
     let quick_json = serde_json::to_string(&con.quick_commands).unwrap_or_else(|_| "[]".to_string());
 
     db.execute(
-        &format!("INSERT OR REPLACE INTO consoles ({CONSOLE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"),
-        params![con.id, con.project_id, con.name, con.shell_override, con.cwd_override, con.startup_cmd, env_json, con.sort_order, con.is_danger as i32, con.danger_label, con.connection_type, con.ssh_host, con.ssh_port, con.ssh_user, con.ssh_key_path, con.ssh_extra_args, con.ssh_passphrase, con.ssh_password, con.note, con.hosting, quick_json, con.icon, con.color],
+        &format!("INSERT OR REPLACE INTO consoles ({CONSOLE_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)"),
+        params![con.id, con.project_id, con.name, con.shell_override, con.cwd_override, con.startup_cmd, env_json, con.sort_order, con.is_danger as i32, con.danger_label, con.connection_type, con.ssh_host, con.ssh_port, con.ssh_user, con.ssh_key_path, con.ssh_extra_args, con.ssh_passphrase, con.ssh_password, con.note, con.hosting, quick_json, con.icon, con.color, con.ssh_key_id],
     )
     .map_err(|e| e.to_string())?;
 
@@ -965,6 +1028,17 @@ fn console_from_row(row: &Row) -> rusqlite::Result<ConsoleConfig> {
         quick_commands,
         icon: text(21)?,
         color: text(22)?,
+        ssh_key_id: text(23)?,
+    })
+}
+
+fn ssh_key_from_row(row: &Row) -> rusqlite::Result<SshKeyRecord> {
+    Ok(SshKeyRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        private_key: row.get(2)?,
+        public_key: row.get(3)?,
+        created_at: row.get(4)?,
     })
 }
 

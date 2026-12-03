@@ -1,12 +1,15 @@
-import type { ConsoleConfig, SshConfigHost, SshKeyFile, SshKeysReport, Workspace } from "../types";
+import type { ConsoleConfig, SshConfigHost, SshKeyFile, SshKeysReport, StoredSshKey, Workspace } from "../types";
 import { allConsoles, type ConsoleRef } from "./tree";
+import { storedKeyAsFile, vaultKeyPath } from "./sshVault";
 
 export type { ConsoleRef } from "./tree";
 
 // ══════════════════════════════════════
 // sshAudit — аудит SSH-ключей и консолей по локальным данным
 // ══════════════════════════════════════
-// На входе — отчёт scan_ssh_keys (ключи, ~/.ssh/config, агент) и дерево консолей.
+// На входе — отчёт scan_ssh_keys (ключи, ~/.ssh/config, агент), ключи хранилища
+// приложения и дерево консолей. Ключ хранилища аудируется как ключ-файл
+// (алгоритм, passphrase, дубли, кто им ходит); прав и агента у него нет.
 // На выходе — строки для вкладок окна «SSH-ключи» и список проблем.
 // К серверам не обращаемся: всё, что здесь есть, видно с этой машины.
 //
@@ -115,7 +118,7 @@ const RSA_SCORES: [number, number][] = [
 
 // ── Аудит ──
 
-export function auditSsh(report: SshKeysReport, workspaces: Workspace[]): SshAudit {
+export function auditSsh(report: SshKeysReport, workspaces: Workspace[], stored: StoredSshKey[] = []): SshAudit {
   const issues: SshIssue[] = [];
 
   const record = (drafts: IssueDraft[]): SshIssue[] =>
@@ -127,11 +130,13 @@ export function auditSsh(report: SshKeysReport, workspaces: Workspace[]): SshAud
       return issue;
     });
 
-  // 1. Строки ключей и конфига.
-  const keysByPath = new Map(report.keys.map((k) => [k.path, k]));
+  // 1. Строки ключей (файлы и хранилище) и конфига.
+  const allKeys = [...report.keys, ...stored.map(storedKeyAsFile)];
+
+  const keysByPath = new Map(allKeys.map((k) => [k.path, k]));
 
   const keyRows = new Map<string, KeyRow>(
-    report.keys.map((k) => [k.path, { key: k, score: keyScore(k), consoles: [], defaultConsoles: [], configHosts: [], issues: [] }])
+    allKeys.map((k) => [k.path, { key: k, score: keyScore(k), consoles: [], defaultConsoles: [], configHosts: [], issues: [] }])
   );
 
   const configRows: ConfigRow[] = report.configHosts.map((host, index) => ({ host, index, consoles: [], issues: [] }));
@@ -230,7 +235,7 @@ export function expandKeyPath(raw: string, home: string): string {
 /** Пути ключей, указанные в SSH-консолях, — их тоже надо просканировать */
 export function consoleKeyPaths(workspaces: Workspace[]): string[] {
   const paths = allConsoles(workspaces)
-    .filter(({ console: c }) => c.connectionType === "ssh" && c.sshKeyPath.trim())
+    .filter(({ console: c }) => c.connectionType === "ssh" && !c.sshKeyId && c.sshKeyPath.trim())
     .map(({ console: c }) => c.sshKeyPath.trim());
 
   return [...new Set(paths)];
@@ -310,9 +315,9 @@ function effectiveKeys(
   report: SshKeysReport,
   keysByPath: Map<string, SshKeyFile>
 ): EffectiveKey[] {
-  const own: EffectiveKey[] = c.sshKeyPath.trim()
-    ? [{ path: expandKeyPath(c.sshKeyPath, report.home), via: "console" }]
-    : [];
+  const ownPath = ownKeyPath(c, report.home);
+
+  const own: EffectiveKey[] = ownPath ? [{ path: ownPath, via: "console" }] : [];
 
   const fromConfig = matched
     .flatMap((r) => r.host.identityFiles.map((id) => id.path))
@@ -325,6 +330,13 @@ function effectiveKeys(
   const effective = explicit.length > 0 ? explicit : report.defaultIdentities.map((path): EffectiveKey => ({ path, via: "default" }));
 
   return effective.map((e) => ({ ...e, key: keysByPath.get(e.path) }));
+}
+
+/** Шаг 2: свой ключ консоли — из хранилища или файл; пусто — не задан */
+function ownKeyPath(c: ConsoleConfig, home: string): string {
+  if (c.sshKeyId) return vaultKeyPath(c.sshKeyId);
+
+  return c.sshKeyPath.trim() ? expandKeyPath(c.sshKeyPath, home) : "";
 }
 
 /** Шаг 2: отметить в строках ключей, какие консоли ими ходят */
@@ -394,7 +406,7 @@ function ownKeyIssues(c: ConsoleConfig, ownKey: EffectiveKey | undefined, issue:
 
   const key = ownKey.key;
 
-  if (!key || (!key.privateExists && !key.publicExists)) return [issue("critical", "consoleKeyMissing", { path: c.sshKeyPath })];
+  if (!key || (!key.privateExists && !key.publicExists)) return [issue("critical", "consoleKeyMissing", { path: c.sshKeyPath || ownKey.path })];
 
   if (!key.privateExists && !key.agentLoaded) return [issue("warning", "consoleKeyNoPrivate", { path: key.displayPath })];
 

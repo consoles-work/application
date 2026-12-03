@@ -7,7 +7,8 @@
 // export_to_file — сохранить выбранное в файл:
 //  1. Собираем разделы: дерево (все воркспейсы или выбранные), wiki — все
 //     страницы, AI-чаты с сообщениями, глобальные быстрые команды, настройки
-//     приложения. Глобальные команды — отдельным разделом, не внутри настроек:
+//     приложения, SSH-ключи хранилища (все, с приватной частью — поэтому
+//     раздел только по явной галочке). Глобальные команды — отдельным разделом, не внутри настроек:
 //     при импорте их сливают с текущими, а не перезаписывают. Стандартный
 //     набор существует только на фронте, поэтому несохранённый список фронт
 //     сохраняет до экспорта.
@@ -23,7 +24,11 @@
 // import_file — применить:
 //  1. Расшифровываем, как в превью.
 //  2. Режим «заменить» — сначала удаляем выбранные разделы (настройки не
-//     удаляются, а перезаписываются).
+//     удаляются, а перезаписываются; SSH-ключи не удаляются никогда — на них
+//     могут ссылаться консоли, которые остаются).
+//  2а. SSH-ключи — до дерева: тот же ключ (отпечаток), что уже есть, не
+//     дублируется. Консоли из файла ссылаются на ключ в базе; ключа нет ни в
+//     файле, ни в базе — ссылка остаётся, терминал скажет «ключ не найден».
 //  3. Дерево — с новыми id, чтобы не столкнуться с существующими записями; в
 //     режиме «добавить» одноимённый воркспейс получает суффикс «(import)».
 //  4. Wiki: глобальные страницы — как есть; страницы узлов — к новым id узлов,
@@ -36,8 +41,8 @@
 //     та же команда (без учёта пробелов); id, занятый другой командой, —
 //     новый. «Заменить» — список из файла. Несохранённый список фронт
 //     сохраняет до импорта, иначе стандартный набор пропал бы.
-//  Исход: сколько глобальных команд добавлено и сколько пропущено дублями —
-//  фронт пишет это в тост.
+//  Исход: сколько глобальных команд и SSH-ключей добавлено и сколько
+//  пропущено дублями — фронт пишет это в тост.
 //  Транзакции нет: ошибка на середине оставляет уже записанное.
 //
 // Формат файла (менять только с новой версией MAGIC — старые файлы должны читаться):
@@ -63,6 +68,7 @@ use sha2::Sha256;
 
 use crate::commands::{AiMessage, AiSession, QuickCommand, WikiPage, Workspace};
 use crate::db::TreeLevel;
+use crate::ssh_vault::SshKeyRecord;
 
 // Внутренний секрет приложения (не секретный от reverse-engineering,
 // но защищает файл от случайного открытия другими программами)
@@ -95,6 +101,9 @@ pub struct Sections {
     /// Глобальные быстрые команды; старый фронт поля не шлёт — раздел выключен
     #[serde(default)]
     pub global_quick: bool,
+    /// SSH-ключи хранилища приложения
+    #[serde(default)]
+    pub ssh_keys: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -119,6 +128,8 @@ pub struct ExportPayload {
     /// Файлы до этого раздела его не содержат — пустой список
     #[serde(default)]
     pub global_quick_commands: Vec<QuickCommand>,
+    #[serde(default)]
+    pub ssh_keys: Vec<SshKeyRecord>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -140,6 +151,7 @@ pub struct ImportPreview {
     pub ai_message_count: usize,
     pub settings_count: usize,
     pub global_quick_count: usize,
+    pub ssh_key_count: usize,
     pub has_password: bool,
 }
 
@@ -149,6 +161,9 @@ pub struct ImportPreview {
 pub struct ImportResult {
     pub global_quick_added: usize,
     pub global_quick_skipped: usize,
+    pub ssh_keys_added: usize,
+    /// Ключи, которые уже были в хранилище (тот же отпечаток)
+    pub ssh_keys_existing: usize,
 }
 
 // ══════════════════════════════════════════════
@@ -201,6 +216,8 @@ pub fn export_to_file(
 
     let global_quick_commands = if sections.global_quick { load_global_quick() } else { Vec::new() };
 
+    let ssh_keys = if sections.ssh_keys { crate::ssh_vault::records()? } else { Vec::new() };
+
     let payload = ExportPayload {
         _verify: VERIFY_VALUE.to_string(),
         exported_at: chrono::Utc::now().to_rfc3339(),
@@ -209,6 +226,7 @@ pub fn export_to_file(
         ai,
         settings,
         global_quick_commands,
+        ssh_keys,
     };
 
     // 2. Шифрование.
@@ -239,6 +257,7 @@ pub fn preview_file(path: &str, user_password: Option<&str>) -> Result<ImportPre
         ai_message_count: payload.ai.iter().map(|s| s.messages.len()).sum(),
         settings_count: payload.settings.len(),
         global_quick_count: payload.global_quick_commands.len(),
+        ssh_key_count: payload.ssh_keys.len(),
         has_password: password.is_some(),
     })
 }
@@ -257,34 +276,20 @@ pub fn import_file(
         clear_sections(sections)?;
     }
 
+    // 2а. SSH-ключи: id в файле → id в базе, для консолей.
+    let keys = if sections.ssh_keys { crate::ssh_vault::import_records(payload.ssh_keys)? } else { Default::default() };
+
     // 3. Дерево с новыми id: старый id → новый, для перепривязки wiki.
-    let id_map = if sections.tree { import_tree(payload.tree, mode)? } else { HashMap::new() };
+    let id_map = if sections.tree { import_tree(payload.tree, mode, &keys.id_map)? } else { HashMap::new() };
 
     // 4. Wiki.
     if sections.wiki {
-        for mut page in payload.wiki {
-            let Some(parent_id) = wiki_parent(&page, sections.tree, &id_map) else {
-                continue;
-            };
-
-            page.id = uuid::Uuid::new_v4().to_string();
-            page.parent_id = parent_id;
-
-            crate::db::upsert_wiki_page(&page)?;
-        }
+        import_wiki(payload.wiki, sections.tree, &id_map)?;
     }
 
     // 5. AI-чаты.
     if sections.ai {
-        for AiSessionExport { session, messages } in payload.ai {
-            let session_id = uuid::Uuid::new_v4().to_string();
-
-            crate::db::create_ai_session(&session_id, &session.title, &session.provider, &session.model)?;
-
-            for msg in messages {
-                crate::db::save_ai_message(&uuid::Uuid::new_v4().to_string(), &session_id, &msg.role, &msg.content)?;
-            }
-        }
+        import_ai(payload.ai)?;
     }
 
     // 6. Настройки, кроме пароля на вход и глобальных команд.
@@ -300,11 +305,15 @@ pub fn import_file(
     }
 
     // 7. Глобальные быстрые команды.
-    if !sections.global_quick {
-        return Ok(ImportResult::default());
-    }
+    let (quick_added, quick_skipped) =
+        if sections.global_quick { import_global_quick(payload.global_quick_commands, mode)? } else { (0, 0) };
 
-    import_global_quick(payload.global_quick_commands, mode)
+    Ok(ImportResult {
+        global_quick_added: quick_added,
+        global_quick_skipped: quick_skipped,
+        ssh_keys_added: keys.added,
+        ssh_keys_existing: keys.existing,
+    })
 }
 
 // ══════════════════════════════════════════════
@@ -422,8 +431,9 @@ fn clear_sections(sections: Sections) -> Result<(), String> {
     Ok(())
 }
 
-/// Шаг 3 импорта: записать дерево с новыми id; вернуть карту «старый id → новый»
-fn import_tree(tree: Vec<Workspace>, mode: ImportMode) -> Result<HashMap<String, String>, String> {
+/// Шаг 3 импорта: записать дерево с новыми id; вернуть карту «старый id → новый».
+/// `key_map` — id SSH-ключей из файла → id в базе (шаг 2а)
+fn import_tree(tree: Vec<Workspace>, mode: ImportMode, key_map: &HashMap<String, String>) -> Result<HashMap<String, String>, String> {
     let existing_names = crate::db::get_workspace_names()?;
 
     let mut id_map = HashMap::new();
@@ -461,6 +471,10 @@ fn import_tree(tree: Vec<Workspace>, mode: ImportMode) -> Result<HashMap<String,
     for (proj_id, mut con) in consoles {
         con.project_id = proj_id;
 
+        if let Some(key_id) = key_map.get(&con.ssh_key_id) {
+            con.ssh_key_id = key_id.clone();
+        }
+
         assign_new_id(&mut con.id, &mut id_map);
 
         crate::db::save_console(&con)?;
@@ -478,8 +492,8 @@ fn assign_new_id(id: &mut String, id_map: &mut HashMap<String, String>) -> Strin
     new_id
 }
 
-/// Шаг 7 импорта: слить (или заменить) и сохранить список
-fn import_global_quick(incoming: Vec<QuickCommand>, mode: ImportMode) -> Result<ImportResult, String> {
+/// Шаг 7 импорта: слить (или заменить) и сохранить список; (добавлено, пропущено дублями)
+fn import_global_quick(incoming: Vec<QuickCommand>, mode: ImportMode) -> Result<(usize, usize), String> {
     let current = if mode == ImportMode::Replace { Vec::new() } else { load_global_quick() };
 
     let merged = merge_global_quick(current, incoming);
@@ -488,7 +502,7 @@ fn import_global_quick(incoming: Vec<QuickCommand>, mode: ImportMode) -> Result<
 
     crate::db::set_setting_value(GLOBAL_QUICK_KEY, &json)?;
 
-    Ok(ImportResult { global_quick_added: merged.added, global_quick_skipped: merged.skipped })
+    Ok((merged.added, merged.skipped))
 }
 
 /// Шаг 1 экспорта и шаг 7 импорта: список из настройки. Нет или битый — пусто:
@@ -544,6 +558,22 @@ fn command_key(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Шаг 4 импорта: страницы с новыми id, страницы узлов — к новым id узлов
+fn import_wiki(pages: Vec<WikiPage>, tree_imported: bool, id_map: &HashMap<String, String>) -> Result<(), String> {
+    for mut page in pages {
+        let Some(parent_id) = wiki_parent(&page, tree_imported, id_map) else {
+            continue;
+        };
+
+        page.id = uuid::Uuid::new_v4().to_string();
+        page.parent_id = parent_id;
+
+        crate::db::upsert_wiki_page(&page)?;
+    }
+
+    Ok(())
+}
+
 /// Шаг 4 импорта: к какому узлу привязать страницу; None — узла нет в файле, страница пропускается
 fn wiki_parent(page: &WikiPage, tree_imported: bool, id_map: &HashMap<String, String>) -> Option<String> {
     if page.parent_type == "global" || !tree_imported {
@@ -551,6 +581,21 @@ fn wiki_parent(page: &WikiPage, tree_imported: bool, id_map: &HashMap<String, St
     }
 
     id_map.get(&page.parent_id).cloned()
+}
+
+/// Шаг 5 импорта: каждый чат — новой сессией со своими сообщениями
+fn import_ai(chats: Vec<AiSessionExport>) -> Result<(), String> {
+    for AiSessionExport { session, messages } in chats {
+        let session_id = uuid::Uuid::new_v4().to_string();
+
+        crate::db::create_ai_session(&session_id, &session.title, &session.provider, &session.model)?;
+
+        for msg in messages {
+            crate::db::save_ai_message(&uuid::Uuid::new_v4().to_string(), &session_id, &msg.role, &msg.content)?;
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,12 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
-  AlertTriangle, ChevronDown, ChevronRight, CircleCheck, Copy, Info, KeyRound, LocateFixed,
-  Lock, LockOpen, Pencil, Plus, RefreshCw, ShieldAlert, Wrench,
+  AlertTriangle, ChevronDown, ChevronRight, CircleCheck, Copy, Download, Import, Info, KeyRound, LocateFixed,
+  Lock, LockOpen, Pencil, Plus, RefreshCw, ShieldAlert, Trash2, Wrench,
 } from "lucide-react";
+import { ask, save } from "@tauri-apps/plugin-dialog";
 import { useAppStore } from "../stores/appStore";
 import { useEscape } from "../hooks/useEscape";
-import { fixSshPermissions, generateSshKey, scanSshKeys } from "../lib/tauriCommands";
+import {
+  deleteStoredSshKey, fixSshPermissions, generateSshKey, importSshKey, renameStoredSshKey, saveStoredSshKey, scanSshKeys,
+} from "../lib/tauriCommands";
+import { vaultErrorText, vaultKeyId, vaultKeyPath } from "../lib/sshVault";
 import {
   auditSsh, consoleKeyPaths, formatMode, permsTooOpen, scoreLevel, worst, SEVERITY_ORDER,
   type ConfigRow, type ConsoleRef, type ConsoleRow, type KeyRow, type Severity, type SshAudit, type SshIssue,
@@ -20,9 +24,10 @@ import type { ConsoleConfig, SshKeyFile, SshKeysReport } from "../types";
 // ══════════════════════════════════════
 // SshKeysDialog — раздел «SSH-ключи»: инвентаризация и аудит
 // ══════════════════════════════════════
-// Всё локально: ~/.ssh, ~/.ssh/config, ssh-agent и настройки консолей.
-// К серверам не подключаемся. Пишем на диск только по кнопке:
-// «Исправить права» (chmod) и «Создать ключ» (новый файл в ~/.ssh).
+// Всё локально: ~/.ssh, ~/.ssh/config, ssh-agent, хранилище ключей приложения
+// и настройки консолей. К серверам не подключаемся. Пишем на диск только по
+// кнопке: «Исправить права» (chmod), «Создать ключ» (новый файл в ~/.ssh),
+// «Сохранить в файл» (ключ из хранилища).
 //
 // 1. Открытие: скан бэкендом (ключи из ~/.ssh и из консолей, конфиг, агент),
 //    затем аудит на фронте (sshAudit.ts). Не просканировалось — тост.
@@ -31,6 +36,11 @@ import type { ConsoleConfig, SshKeyFile, SshKeysReport } from "../types";
 // 3. После исправления прав, создания ключа и правки консоли — повторный скан:
 //    файлы и пути могли измениться.
 // 4. «Перейти к консоли» раскрывает её в дереве и закрывает окно.
+// 5. Хранилище: ключ-файл — «В приложение» (тот же ключ уже там — он и
+//    откроется); ключ хранилища — переименовать (поле прямо в карточке; Escape
+//    в нём отменяет переименование, а не закрывает окно), сохранить в файл или
+//    удалить после подтверждения (консоли с ним остаются без ключа). Аудит
+//    пересчитывается сам, скан не нужен.
 // Escape закрывает окно, но не поверх диалога редактирования консоли.
 
 type Tab = "issues" | "keys" | "consoles" | "config";
@@ -69,7 +79,10 @@ const btnCls =
 
 export function SshKeysDialog({ onClose, onAudit }: { onClose: () => void; onAudit?: (audit: SshAudit) => void }) {
   const { t, i18n } = useTranslation();
-  const { workspaces, showToast, selectNode, toggleNodeExpanded, showTreePanel, setShowTreePanel } = useAppStore();
+  const {
+    workspaces, storedSshKeys, addStoredSshKey, removeStoredSshKey, showToast, selectNode, toggleNodeExpanded,
+    showTreePanel, setShowTreePanel,
+  } = useAppStore();
   const [report, setReport] = useState<SshKeysReport | null>(null);
   const [tab, setTab] = useState<Tab>("issues");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
@@ -98,7 +111,10 @@ export function SshKeysDialog({ onClose, onAudit }: { onClose: () => void; onAud
 
   useEscape(onClose, !editConsole);
 
-  const audit = useMemo(() => (report ? auditSsh(report, workspaces) : null), [report, workspaces]);
+  const audit = useMemo(
+    () => (report ? auditSsh(report, workspaces, storedSshKeys) : null),
+    [report, workspaces, storedSshKeys]
+  );
 
   // Индикатор у кнопки в заголовке окна; onAudit — колбэк родителя, его смена аудит не повторяет
   useEffect(() => {
@@ -144,6 +160,74 @@ export function SshKeysDialog({ onClose, onAudit }: { onClose: () => void; onAud
     selectNode({ type: "console", id: ref.console.id });
 
     onClose();
+  };
+
+  // 5. Хранилище приложения.
+  const importKey = async (path: string) => {
+    const known = new Set(useAppStore.getState().storedSshKeys.map((k) => k.id));
+
+    try {
+      const key = await importSshKey(path);
+
+      addStoredSshKey(key);
+
+      showToast("success", t(known.has(key.id) ? "sshVault.alreadyStored" : "sshVault.imported", { name: key.name }));
+
+      setExpandedKey(vaultKeyPath(key.id));
+    } catch (e) {
+      showToast("error", vaultErrorText(e, t));
+    }
+  };
+
+  const saveKeyToFile = async (id: string, name: string) => {
+    try {
+      const path = await save({ defaultPath: name, title: t("sshVault.saveTitle") });
+
+      if (!path) return;
+
+      await saveStoredSshKey(id, path);
+
+      showToast("success", t("sshVault.saved", { path }));
+    } catch (e) {
+      showToast("error", vaultErrorText(e, t));
+    }
+  };
+
+  // Успех — true: карточка выходит из режима переименования; ошибка — тост, поле остаётся
+  const renameKey = async (id: string, name: string): Promise<boolean> => {
+    const key = useAppStore.getState().storedSshKeys.find((k) => k.id === id);
+
+    if (!key) return false;
+
+    try {
+      await renameStoredSshKey(id, name);
+
+      addStoredSshKey({ ...key, name: name.trim() });
+
+      showToast("success", t("sshVault.renamed", { name: name.trim() }));
+
+      return true;
+    } catch (e) {
+      showToast("error", vaultErrorText(e, t));
+
+      return false;
+    }
+  };
+
+  const deleteKey = async (id: string, row: KeyRow) => {
+    const message = t("sshVault.deleteConfirm", { name: row.key.name, count: row.consoles.length });
+
+    if (!(await ask(message, { title: t("sshVault.deleteTitle"), kind: "warning" }))) return;
+
+    try {
+      await deleteStoredSshKey(id);
+
+      removeStoredSshKey(id);
+
+      showToast("success", t("sshVault.deleted", { name: row.key.name }));
+    } catch (e) {
+      showToast("error", vaultErrorText(e, t));
+    }
   };
 
   const showKey = (path: string) => {
@@ -274,6 +358,10 @@ export function SshKeysDialog({ onClose, onAudit }: { onClose: () => void; onAud
                       onFixPerms={fixPerms}
                       onGoToConsole={goToConsole}
                       onShowConfig={showConfig}
+                      onImport={importKey}
+                      onSaveToFile={saveKeyToFile}
+                      onRename={renameKey}
+                      onDelete={deleteKey}
                     />
                   ))}
                 </div>
@@ -316,11 +404,11 @@ export function SshKeysDialog({ onClose, onAudit }: { onClose: () => void; onAud
 
 /** Для заголовка окна: скан + аудит без открытия окна (индикатор у кнопки) */
 export async function quickSshAudit(): Promise<SshAudit> {
-  const workspaces = useAppStore.getState().workspaces;
+  const { workspaces, storedSshKeys } = useAppStore.getState();
 
   const report = await scanSshKeys(consoleKeyPaths(workspaces));
 
-  return auditSsh(report, workspaces);
+  return auditSsh(report, workspaces, storedSshKeys);
 }
 
 function Tile({ label, value, sub, tone }: { label: string; value: string; sub: string; tone?: Severity }) {
@@ -448,7 +536,7 @@ function KeyBadges({ row, t }: { row: KeyRow; t: TFunction }) {
 }
 
 function KeyCard({
-  row, t, lang, audit, expanded, onToggle, onCopy, onFixPerms, onGoToConsole, onShowConfig,
+  row, t, lang, audit, expanded, onToggle, onCopy, onFixPerms, onGoToConsole, onShowConfig, onImport, onSaveToFile, onRename, onDelete,
 }: {
   row: KeyRow;
   t: TFunction;
@@ -460,8 +548,15 @@ function KeyCard({
   onFixPerms: (path: string) => void;
   onGoToConsole: (ref: ConsoleRef) => void;
   onShowConfig: (index: number) => void;
+  onImport: (path: string) => void;
+  onSaveToFile: (id: string, name: string) => void;
+  onRename: (id: string, name: string) => Promise<boolean>;
+  onDelete: (id: string, row: KeyRow) => void;
 }) {
   const k = row.key;
+  // Ключ из хранилища приложения: пути и прав нет, есть «переименовать», «сохранить» и «удалить»
+  const vaultId = vaultKeyId(k.path);
+  const [renaming, setRenaming] = useState(false);
   const usedBy = row.consoles.length + row.defaultConsoles.length;
   const field = (label: string, value: React.ReactNode) => (
     <>
@@ -475,7 +570,10 @@ function KeyCard({
         {expanded ? <ChevronDown className="w-3.5 h-3.5 text-text-muted" /> : <ChevronRight className="w-3.5 h-3.5 text-text-muted" />}
         <KeyRound className="w-3.5 h-3.5 text-text-muted" />
         <span className="text-xs font-mono text-text-primary truncate">{k.name}</span>
-        {!k.inSshDir && <span className="text-2xs text-text-muted truncate">{k.displayPath}</span>}
+        {vaultId && (
+          <span className="text-2xs text-accent border border-accent/40 rounded px-1.5 py-px shrink-0">{t("sshVault.badge")}</span>
+        )}
+        {!vaultId && !k.inSshDir && <span className="text-2xs text-text-muted truncate">{k.displayPath}</span>}
         <WorstDot issues={row.issues} />
         <div className="flex-1" />
         <span className="text-2xs text-text-muted shrink-0">
@@ -488,7 +586,7 @@ function KeyCard({
         <div className="border-t border-border px-3 py-3 space-y-3">
           <div className="flex gap-4">
             <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 flex-1 min-w-0 content-start">
-              {field(t("sshKeys.fPath"), k.displayPath)}
+              {field(t("sshKeys.fPath"), vaultId ? t("sshVault.location") : k.displayPath)}
               {field(t("sshKeys.fFingerprint"), k.fingerprint || "—")}
               {field(t("sshKeys.fComment"), k.comment || "—")}
               {field(t("sshKeys.fPassphrase"), passphraseText(k, t))}
@@ -507,6 +605,17 @@ function KeyCard({
             )}
           </div>
 
+          {vaultId && renaming && (
+            <RenameKeyForm
+              initial={k.name}
+              t={t}
+              onCancel={() => setRenaming(false)}
+              onSave={async (name) => {
+                if (await onRename(vaultId, name)) setRenaming(false);
+              }}
+            />
+          )}
+
           <div className="flex flex-wrap gap-1.5">
             {k.publicKey && (
               <button className={btnCls} onClick={() => onCopy(k.publicKey, t("sshKeys.whatPublic"))}>
@@ -524,6 +633,30 @@ function KeyCard({
               <button className={btnCls} onClick={() => onFixPerms(k.path)}>
                 <Wrench className="w-3 h-3" />
                 {t("sshKeys.fixPerms")}
+              </button>
+            )}
+            {!vaultId && k.privateExists && (
+              <button className={btnCls} onClick={() => onImport(k.path)} title={t("sshVault.importHint")}>
+                <Import className="w-3 h-3" />
+                {t("sshVault.import")}
+              </button>
+            )}
+            {vaultId && !renaming && (
+              <button className={btnCls} onClick={() => setRenaming(true)}>
+                <Pencil className="w-3 h-3" />
+                {t("sshVault.rename")}
+              </button>
+            )}
+            {vaultId && (
+              <button className={btnCls} onClick={() => onSaveToFile(vaultId, k.name)}>
+                <Download className="w-3 h-3" />
+                {t("sshVault.saveToFile")}
+              </button>
+            )}
+            {vaultId && (
+              <button className={`${btnCls} hover:text-red-500`} onClick={() => onDelete(vaultId, row)}>
+                <Trash2 className="w-3 h-3" />
+                {t("sshVault.delete")}
               </button>
             )}
           </div>
@@ -573,6 +706,59 @@ function KeyCard({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Новое имя ключа хранилища прямо в карточке. Enter — сохранить, Escape —
+ * отмена; Escape не уходит дальше, иначе закрылось бы всё окно. Пустое имя не сохраняется.
+ */
+function RenameKeyForm({
+  initial, t, onSave, onCancel,
+}: {
+  initial: string;
+  t: TFunction;
+  onSave: (name: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(initial);
+  const [saving, setSaving] = useState(false);
+
+  const canSave = name.trim() !== "" && name.trim() !== initial && !saving;
+
+  const save = async () => {
+    if (!canSave) return;
+
+    setSaving(true);
+
+    await onSave(name);
+
+    setSaving(false);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Enter") save();
+
+    if (e.key !== "Escape") return;
+
+    e.stopPropagation();
+
+    onCancel();
+  };
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <input
+        autoFocus
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={t("sshVault.renamePlaceholder")}
+        className={`${inputCls} flex-1`}
+      />
+      <button className={btnCls} onClick={onCancel}>{t("common.cancel")}</button>
+      <button className={btnCls} onClick={save} disabled={!canSave}>{t("common.save")}</button>
     </div>
   );
 }

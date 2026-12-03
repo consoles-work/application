@@ -43,7 +43,7 @@ npm run tauri build
 // src/lib/tauriCommands.ts — единственное место для invoke()
 invoke("rust_command_name", { camelCaseArgs })
 ```
-Rust-функции объявлены в `src-tauri/src/commands.rs` (тонкий фасад: логика — в модулях `db`, `pty_manager`, `export`, `ssh_keys`, `ai_local`, `security`, `app_shell`) и зарегистрированы через `tauri::generate_handler![]` **в `src-tauri/src/lib.rs`** — единственной точке сборки приложения. `main.rs` только вызывает `devconsole_hub_lib::run()`; незарегистрированная команда даёт в рантайме `command X not found`. Аргументы автоматически конвертируются через serde: Rust использует `snake_case`, TypeScript — `camelCase` (директива `#[serde(rename_all = "camelCase")]`). Команда с большим числом полей принимает структуру (`ConsoleFields`, `ProjectFields`, `SpawnRequest`, `Sections`, `RunRequest`), а не 15 аргументов.
+Rust-функции объявлены в `src-tauri/src/commands.rs` (тонкий фасад: логика — в модулях `db`, `pty_manager`, `export`, `ssh_keys`, `ssh_vault`, `ai_local`, `security`, `app_shell`) и зарегистрированы через `tauri::generate_handler![]` **в `src-tauri/src/lib.rs`** — единственной точке сборки приложения. `main.rs` только вызывает `devconsole_hub_lib::run()`; незарегистрированная команда даёт в рантайме `command X not found`. Аргументы автоматически конвертируются через serde: Rust использует `snake_case`, TypeScript — `camelCase` (директива `#[serde(rename_all = "camelCase")]`). Команда с большим числом полей принимает структуру (`ConsoleFields`, `ProjectFields`, `SpawnRequest`, `Sections`, `RunRequest`), а не 15 аргументов.
 
 ### Слой данных
 
@@ -52,6 +52,7 @@ Rust-функции объявлены в `src-tauri/src/commands.rs` (тонк�
 - Иерархия: `workspaces` → `projects` → `consoles` с каскадным удалением (`ON DELETE CASCADE`). Wiki-страницы (`wiki_pages`) прикрепляются к любому уровню через `parent_type` + `parent_id`. FTS5-таблица `wiki_fts` для полнотекстового поиска.
 - AI-сессии: таблицы `ai_sessions` и `ai_messages` (CASCADE delete).
 - Настройки: таблица `settings` (key-value), ключи вида `ui.theme`, `terminal.fontSize`, `ai.provider`, `ai.apiKey.openai` и т.д.
+- SSH-ключи хранилища: таблица `ssh_keys` (id, name, private_key, public_key, created_at); консоль ссылается через `consoles.ssh_key_id` (без FK — `delete_ssh_key` сам отвязывает консоли). Приватный ключ на фронт не отдаётся — фронт видит `StoredSshKey` без него.
 - `env_vars` и `tags` хранятся как JSON-строки, десериализуются при чтении.
 
 ### PTY-менеджер
@@ -60,11 +61,13 @@ Rust-функции объявлены в `src-tauri/src/commands.rs` (тонк�
 
 При запуске PTY явно выставляются `LANG`, `LC_CTYPE`, `TERM=xterm-256color` — Tauri-приложение, запущенное не из терминала, не наследует локаль пользователя.
 
-SSH passphrase автоподставляется через `ssh-add`, пароль сервера — ssh, оба через `SSH_ASKPASS_REQUIRE=force` (+ `DISPLAY=dummy` для Linux). Askpass-скрипт один и без секрета — `<data_dir>/consoles-work/askpass.sh`, пишется в `pty_manager::init`; секрет он берёт из env `CONSOLESWORK_ASKPASS_SECRET`, которую получает только процесс ssh / ssh-add своей консоли. Старые файлы `/tmp/.consoleswork_pw_*` / `_askpass_*` удаляются при старте.
+SSH passphrase автоподставляется через `ssh-add`, пароль сервера — ssh, оба через `SSH_ASKPASS_REQUIRE=force` (+ `DISPLAY=dummy` для Linux). Askpass-скрипт один и без секрета — `<data_dir>/consoles-work/askpass.sh`, пишется в `pty_manager::init`; секрет он берёт из env `CONSOLESWORK_ASKPASS_SECRET`, которую получает только процесс ssh / ssh-add своей консоли; на повтор «Bad passphrase» не отвечает (иначе ssh-add крутится бесконечно). Старые файлы `/tmp/.consoleswork_pw_*` / `_askpass_*` удаляются при старте.
+
+Ключ из хранилища приложения (`consoles.ssh_key_id`, модуль `ssh_vault.rs`): команда консоли запускается как `ssh-agent sh -c '<VAULT_LOADER>; exec ssh …'` — свой агент на сессию, завершается сам после выхода ssh. Ключ передаётся в `ssh-add -` через одноразовый FIFO в `<data_dir>/consoles-work/run/` (`VaultKey` в `pty_manager.rs`; не через env — его видно в `ps eww`), фронт подставляет `-i <publicKeyPath> -o IdentitiesOnly=yes` (`.pub` пишет `ssh_vault::launch_key`). Процесс закрытой сессии забирается `child.wait()` в `forward_output` — иначе агент сессии не завершается. Windows — не поддерживается (`vaultUnsupported`).
 
 ### Экспорт/импорт
 
-`src-tauri/src/export.rs` — бинарный формат `.dchub`: magic `DCHUB1` + flags + salt(32) + nonce(12) + len(4) + AES-256-GCM ciphertext. Шифрование через compile-time app-секрет + опциональный пользовательский пароль (PBKDF2-HMAC-SHA256, 100k итераций). Три Tauri-команды: `export_data`, `preview_import`, `apply_import`. Payload содержит: дерево (workspace/project/console), wiki-страницы (все типы, при импорте перепривязываются через `old_id → new_id` маппинг), AI-сессии с сообщениями, настройки (опционально), глобальные быстрые команды (`global_quick_commands`, при импорте «Добавить» — без дублей по тексту команды; ключ `quickCommands.global` в разделе настроек не едет). `#[serde(default)]` на поле `settings` обеспечивает обратную совместимость со старыми файлами.
+`src-tauri/src/export.rs` — бинарный формат `.dchub`: magic `DCHUB1` + flags + salt(32) + nonce(12) + len(4) + AES-256-GCM ciphertext. Шифрование через compile-time app-секрет + опциональный пользовательский пароль (PBKDF2-HMAC-SHA256, 100k итераций). Три Tauri-команды: `export_data`, `preview_import`, `apply_import`. Payload содержит: дерево (workspace/project/console), wiki-страницы (все типы, при импорте перепривязываются через `old_id → new_id` маппинг), AI-сессии с сообщениями, настройки (опционально), глобальные быстрые команды (`global_quick_commands`, при импорте «Добавить» — без дублей по тексту команды; ключ `quickCommands.global` в разделе настроек не едет), SSH-ключи хранилища (`ssh_keys`, раздел по галочке; импорт до дерева, без дублей по отпечатку, консоли перепривязываются по карте id; в «Заменить» ключи не удаляются). `#[serde(default)]` на поле `settings` обеспечивает обратную совместимость со старыми файлами.
 
 ### Frontend
 
@@ -84,6 +87,7 @@ SSH passphrase автоподставляется через `ssh-add`, паро
 - **Локализация**: i18next, 5 языков (ru/en/zh/fr/kk), файлы `src/locales/*.json`.
 - **Темы**: 18 тем (9 тёмных + 9 светлых, флаг `dark` у темы), CSS-переменные, мгновенная смена. Функции в `src/lib/themes.ts`.
 - **SSH-ключи**: `src-tauri/src/ssh_keys.rs` — локальный скан `~/.ssh`, файлов ключей из консолей и `IdentityFile`, разбор `~/.ssh/config` (+ `Include`), `ssh-add -l`; формат и шифрование ключа — по заголовку файла, отпечаток и randomart — свой код (совпадает с `ssh-keygen`), создание ED25519 — крейт `ssh-key`. Команды `scan_ssh_keys`, `inspect_ssh_key`, `fix_ssh_permissions`, `generate_ssh_key`. Аудит — `src/lib/sshAudit.ts` (чистые функции), окно — `SshKeysDialog.tsx`. К серверам не подключается.
+- **Хранилище SSH-ключей**: `src-tauri/src/ssh_vault.rs` — импорт ключа из файла в БД (публичная часть: заголовок OpenSSH → `.pub` рядом → `ssh-keygen -y`), без дублей по отпечатку, удаление, сохранение в файл. Команды `list_stored_ssh_keys`, `import_ssh_key`, `rename_stored_ssh_key`, `delete_stored_ssh_key`, `save_stored_ssh_key`; ошибки — коды, фронт переводит (`sshVault.err.*`, `vaultErrorText`). Фронт: стор `storedSshKeys`, `src/lib/sshVault.ts`, поле `SshKeyField` в `ConsoleForm.tsx` («Файл / Хранилище»), ключи хранилища в `auditSsh` под путём `vault:<id>`.
 
 ### Важные особенности IPC (camelCase)
 
@@ -132,6 +136,7 @@ src/                              — Frontend (TypeScript + React)
     serversMarkdown.ts            — публичный Markdown-отчёт по серверам (ПКМ воркспейса/проекта)
     appInfo.ts                    — версия, ссылки на сайт и GitHub, openExternal
     sshAudit.ts                   — аудит SSH-ключей и консолей для окна «SSH-ключи»
+    sshVault.ts                   — ключи хранилища приложения: ключ консоли, строка аудита, текст ошибки
   components/
     Layout.tsx                    — 4 панели + resizable-сплиттеры
     TreePanel.tsx                 — дерево + поиск + Export/Import кнопки
@@ -159,6 +164,7 @@ src-tauri/src/                    — Backend (Rust)
   pty_manager.rs                  — PTY-сессии (portable-pty), SSH passphrase/password
   export.rs                       — экспорт/импорт .dchub (AES-256-GCM)
   ssh_keys.rs                     — SSH-ключи: скан, ~/.ssh/config, агент, права, создание ключа
+  ssh_vault.rs                    — хранилище SSH-ключей в БД: импорт, удаление, сохранение в файл, ключ для запуска
 
 src-tauri/
   build.rs                        — встраивает DB_ENCRYPTION_KEY в бинарник

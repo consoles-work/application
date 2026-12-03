@@ -329,7 +329,9 @@
     "toastSuccess": "导出已成功保存",
     "toastError": "导出错误: {{error}}",
     "includeSettings": "应用设置",
-    "includeGlobalQuick": "全局快捷命令"
+    "includeGlobalQuick": "全局快捷命令",
+    "includeSshKeys": "密钥库中的 SSH 密钥（{{count}}）",
+    "sshKeysNoPassword": "文件中将包含私钥 — 请在下方设置密码"
   },
   "import": {
     "title": "导入数据",
@@ -363,7 +365,11 @@
     "includeGlobalQuick": "全局快捷命令",
     "globalQuickMergeHint": "只添加新命令：已有的命令会被跳过",
     "globalQuickReplaceHint": "当前的全局命令列表将被文件中的列表替换",
-    "toastSuccessQuick": "导入完成。已添加全局命令：{{added}}，跳过重复：{{skipped}}"
+    "toastSuccessQuick": "导入完成。已添加全局命令：{{added}}，跳过重复：{{skipped}}",
+    "statsSshKeys": "SSH 密钥",
+    "includeSshKeys": "SSH 密钥导入应用密钥库",
+    "sshKeysHint": "已有的密钥不会重复；文件中的控制台将获得各自的密钥",
+    "toastSshKeys": "已添加 SSH 密钥：{{added}}，已存在：{{existing}}"
   },
   "globalSearch": {
     "placeholder": "搜索 Wiki...",
@@ -906,5 +912,43 @@
         "description": "镜像、容器和卷占用的空间"
       }
     }
+  },
+  "sshVault": {
+    "sourceFile": "文件",
+    "sourceVault": "密钥库",
+    "toVault": "存入密钥库",
+    "importFile": "导入文件…",
+    "importHint": "将密钥复制到应用的加密数据库：无需磁盘上的文件即可使用，并随加密导出一起迁移",
+    "pickPlaceholder": "— 选择密钥 —",
+    "emptyPlaceholder": "密钥库为空 — 请导入文件",
+    "missingOption": "⚠ 密钥已从密钥库删除",
+    "hintVault": "密钥保存在应用的加密数据库中；连接时只有公钥部分会写入磁盘",
+    "hintMissing": "密钥库中已没有此密钥 — 请选择其他密钥或重新导入",
+    "hintAskPassphrase": "该密钥有 passphrase — 如不填写，连接时会在终端中询问",
+    "imported": "密钥“{{name}}”已添加到应用密钥库",
+    "importedForConsole": "密钥“{{name}}”已添加到密钥库并用于此控制台。应用不再需要原始文件",
+    "alreadyStored": "此密钥已在密钥库中（“{{name}}”）— 已选择它",
+    "badge": "应用内",
+    "location": "应用密钥库（加密数据库）",
+    "import": "存入应用密钥库",
+    "saveToFile": "保存到文件",
+    "saveTitle": "保存 SSH 密钥",
+    "saved": "密钥已保存：{{path}}",
+    "delete": "从密钥库删除",
+    "deleteTitle": "删除 SSH 密钥",
+    "deleteConfirm": "从应用密钥库删除密钥“{{name}}”？使用它的控制台：{{count}} 个 — 它们将没有密钥。如果磁盘上没有副本，该密钥将丢失。",
+    "deleted": "密钥“{{name}}”已从密钥库删除",
+    "err": {
+      "keyUnreadable": "无法读取密钥文件（文件不存在或过大）",
+      "notPrivateKey": "这不是 SSH 私钥",
+      "puttyKey": "PuTTY 格式的密钥：请先转换为 OpenSSH 格式（puttygen key.ppk -O private-openssh -o key）",
+      "noPublicKey": "无法获取密钥的公钥部分：请将 .pub 文件放在旁边，或将密钥转换为 OpenSSH 格式（ssh-keygen -p -f <密钥>）",
+      "keyNotFound": "控制台的 SSH 密钥不在应用密钥库中 — 请在控制台设置中选择密钥",
+      "vaultUnsupported": "此操作系统暂不支持应用密钥库中的密钥",
+      "emptyName": "密钥名称不能为空"
+    },
+    "rename": "重命名",
+    "renamePlaceholder": "密钥名称",
+    "renamed": "密钥已重命名：“{{name}}”"
   }
 }

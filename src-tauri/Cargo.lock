@@ -662,6 +662,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "hmac",
+ "libc",
  "pbkdf2",
  "portable-pty",
  "rand",
