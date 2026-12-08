@@ -16,6 +16,16 @@ import { useAppStore } from "../stores/appStore";
 import { spawnPty, writeToPty, writeBinaryToPty, resizePty, killPty, recordQuickCommandRun } from "../lib/tauriCommands";
 import { formatSavedTime } from "../lib/quickCommandStats";
 import { groupQuickCommands } from "../lib/quickCommandGroups";
+import {
+  PARAM_VALUES_KEY,
+  fillTemplate,
+  hasParams,
+  initialValues,
+  parseTemplate,
+  rememberValues,
+  savedChars,
+  type QuickTemplate,
+} from "../lib/quickCommandParams";
 import { GLOBAL_QUICK_KEY, GLOBAL_QUICK_VISIBLE_KEY, countRun, globalQuickCommands } from "../lib/globalQuickCommands";
 import { trackUsage, trackTerminalInput, METRICS } from "../lib/usageStats";
 import { getThemeById, visibleThemeId, type AppTheme } from "../lib/themes";
@@ -25,6 +35,7 @@ import { useEscape } from "../hooks/useEscape";
 import i18n from "../lib/i18n";
 import type { TerminalSession, QuickCommand } from "../types";
 import { QuickCommandsDialog } from "./dialogs/QuickCommandsDialog";
+import { QuickCommandParamsDialog, type ParamsSubmit } from "./dialogs/QuickCommandParamsDialog";
 import { LinkifiedText } from "./LinkifiedText";
 
 // ══════════════════════════════════════
@@ -55,6 +66,15 @@ const WATERMARK_OPACITY = {
   danger: { dark: 0.26, light: 0.18 },
   plain: { dark: 0.14, light: 0.08 },
 };
+
+/** Чья быстрая команда: консоли или глобальная */
+type QuickScope = "local" | "global";
+
+interface QuickSend {
+  text: string;
+  enter: boolean;
+  saved: number;
+}
 
 interface TabDrag {
   id: string;
@@ -343,6 +363,8 @@ function TerminalView({
   const { t } = useTranslation();
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [noteExpanded, setNoteExpanded] = useState(false);
+  // Команда с полями, для которой открыто окно параметров
+  const [paramsRun, setParamsRun] = useState<{ cmd: QuickCommand; scope: QuickScope; template: QuickTemplate } | null>(null);
 
   const theme = getThemeById(visibleThemeId(settings["ui.theme"] ?? "dark", previewTheme));
   const mark = watermark(theme, isDanger, dangerLabel, consoleName);
@@ -522,16 +544,26 @@ function TerminalView({
   };
 
   // ── Быстрая команда ──
-  // Строки уходят в сессию как набранные с Enter. Подтверждение — только если у
-  // команды включено «Показывать предупреждение». Счётчик запусков команды
-  // консоли считает бэкенд, глобальной — пишется в её настройку.
-  const runQuickCommand = async (cmd: QuickCommand, scope: "local" | "global") => {
+  // Строки уходят в сессию как набранные с Enter. Команда с `??`
+  // (quickCommandParams.ts) сначала открывает окно ввода — дальше по его кнопке;
+  // предупреждение у такой команды — само окно, отдельного вопроса нет.
+  // Без полей подтверждение — только если у команды включено «Показывать
+  // предупреждение». Счётчик запусков команды консоли считает бэкенд,
+  // глобальной — пишется в её настройку.
+  const runQuickCommand = async (cmd: QuickCommand, scope: QuickScope) => {
     // 1. Сессии нет — запускать некуда.
-    const ptyId = ptyIdRef.current;
+    if (ptyIdRef.current === null) return;
 
-    if (ptyId === null) return;
+    // 2. Поля — окно ввода.
+    const template = parseTemplate(cmd.command);
 
-    // 2. Подтверждение.
+    if (template.fields.length > 0) {
+      setParamsRun({ cmd, scope, template });
+
+      return;
+    }
+
+    // 3. Подтверждение.
     if (cmd.confirm) {
       const confirmed = await ask(i18n.t("quickCommands.runConfirm", { label: cmd.label, command: cmd.command }), {
         title: i18n.t("quickCommands.runConfirmTitle"),
@@ -541,22 +573,47 @@ function TerminalView({
       if (!confirmed) return;
     }
 
-    // 3. В терминал.
+    // 4. В терминал.
+    sendQuickCommand(cmd, scope, { text: cmd.command, enter: true, saved: savedChars(template, {}, true) });
+  };
+
+  // Окно параметров: значения запоминаются, команда — в терминал
+  const submitParams = ({ values, enter }: ParamsSubmit) => {
+    if (!paramsRun) return;
+
+    const { cmd, scope, template } = paramsRun;
+
+    setParamsRun(null);
+
+    const { settings: current, saveSetting } = useAppStore.getState();
+
+    saveSetting(PARAM_VALUES_KEY, rememberValues(current[PARAM_VALUES_KEY], session.console_id, cmd.id, values));
+
+    sendQuickCommand(cmd, scope, { text: fillTemplate(template, values), enter, saved: savedChars(template, values, enter) });
+  };
+
+  /** text — что отправить; enter — с Enter в конце; saved — сэкономленные символы (savedChars в quickCommandParams.ts) */
+  const sendQuickCommand = async (cmd: QuickCommand, scope: QuickScope, { text, enter, saved }: QuickSend) => {
+    // 1. В терминал. Сессия могла закрыться, пока было открыто окно.
+    const ptyId = ptyIdRef.current;
+
+    if (ptyId === null) return;
+
     if (termRef.current) resetLeakedSgr(termRef.current);
 
-    writeToPty(ptyId, cmd.command.replace(/\r?\n/g, "\r") + "\r").catch(ignoreClosedSession);
+    writeToPty(ptyId, text.replace(/\r?\n/g, "\r") + (enter ? "\r" : "")).catch(ignoreClosedSession);
 
     termRef.current?.focus();
 
-    // 4. Статистика. Символы — та же формула, что в record_quick_command_run: команда + Enter.
+    // 2. Статистика: символы, которые не пришлось набирать (savedChars в quickCommandParams.ts).
     trackUsage(METRICS.qcRuns, 1, session.console_id);
-    trackUsage(METRICS.qcChars, [...cmd.command].length + 1, session.console_id);
+    trackUsage(METRICS.qcChars, saved, session.console_id);
 
     // Глобальная: список целиком в настройку, «по возможности» — как любая настройка из стора
     if (scope === "global") {
       const { settings: current, saveSetting } = useAppStore.getState();
 
-      const next = countRun(globalQuickCommands(current[GLOBAL_QUICK_KEY], i18n.t), cmd.id);
+      const next = countRun(globalQuickCommands(current[GLOBAL_QUICK_KEY], i18n.t), cmd.id, saved);
 
       saveSetting(GLOBAL_QUICK_KEY, JSON.stringify(next));
 
@@ -564,7 +621,7 @@ function TerminalView({
     }
 
     try {
-      const updated = await recordQuickCommandRun(session.console_id, cmd.id);
+      const updated = await recordQuickCommandRun(session.console_id, cmd.id, saved);
 
       const commands = findConsole(workspaces, session.console_id)?.console.quickCommands ?? [];
 
@@ -675,6 +732,23 @@ function TerminalView({
           onRun={(cmd) => runQuickCommand(cmd, "global")}
           onEdit={(cmd) => onManageGlobal(cmd.id)}
           onManage={() => onManageGlobal()}
+        />
+      )}
+      {paramsRun && (
+        <QuickCommandParamsDialog
+          cmd={paramsRun.cmd}
+          template={paramsRun.template}
+          initial={initialValues(
+            paramsRun.template.fields,
+            settings[PARAM_VALUES_KEY],
+            session.console_id,
+            paramsRun.cmd.id
+          )}
+          onSubmit={submitParams}
+          onClose={() => {
+            setParamsRun(null);
+            termRef.current?.focus();
+          }}
         />
       )}
     </div>
@@ -901,6 +975,8 @@ function QuickCommandButton({
     >
       <Play size={11} className={`shrink-0 fill-current ${hex ? "" : "text-accent"}`} style={hex ? { color: hex } : undefined} />
       <span className="truncate">{cmd.label}</span>
+      {/* Перед запуском спросит параметры */}
+      {hasParams(cmd.command) && <span className="shrink-0 -ml-1 text-text-muted">…</span>}
     </button>
   );
 }

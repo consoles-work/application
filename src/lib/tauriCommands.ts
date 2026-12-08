@@ -71,8 +71,9 @@ export async function setConsoleQuickCommands(id: string, commands: QuickCommand
 }
 
 // Учесть запуск быстрой команды; возвращает команду с обновлёнными счётчиками
-export async function recordQuickCommandRun(consoleId: string, commandId: string): Promise<QuickCommand> {
-  return invoke("record_quick_command_run", { consoleId, commandId });
+/** savedChars — сэкономленные символы этого запуска (savedChars в quickCommandParams.ts) */
+export async function recordQuickCommandRun(consoleId: string, commandId: string, savedChars: number): Promise<QuickCommand> {
+  return invoke("record_quick_command_run", { consoleId, commandId, savedChars });
 }
 
 export async function deleteConsole(id: string): Promise<void> {

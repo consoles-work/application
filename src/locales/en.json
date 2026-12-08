@@ -484,6 +484,18 @@
     "savedMin": "≈ {{value}} min",
     "savedHourMin": "≈ {{hours}} h {{minutes}} min"
   },
+  "quickParams": {
+    "preview": "Will run",
+    "missing": "Fill in parameters: {{fields}}",
+    "confirmHint": "This command is marked as dangerous — check it before running",
+    "run": "Run",
+    "insert": "To terminal",
+    "insertHint": "Paste the command into the terminal without Enter, to edit it before running",
+    "syntaxHint": "Tip: ?? in the command is a parameter asked before running (git checkout ??). Several ?? — several fields in one window; \\?? — a literal “??”.",
+    "field": "Parameter {{n}}",
+    "willAsk_one": "Will ask {{count}} parameter before running",
+    "willAsk_other": "Will ask {{count}} parameters before running"
+  },
   "stats": {
     "title": "Statistics",
     "period": {

@@ -460,8 +460,9 @@ pub fn set_console_quick_commands(id: &str, commands: &[QuickCommand]) -> Result
 }
 
 /// +1 запуск быстрой команды. Read-modify-write под общим замком БД — без гонок между вкладками.
-/// Символы — по тексту команды на момент запуска, +1 за Enter (та же формула в TerminalPanel.tsx).
-pub fn record_quick_command_run(console_id: &str, command_id: &str) -> Result<QuickCommand, String> {
+/// Символы считает фронт (`savedChars` в src/lib/quickCommandParams.ts): у команды с полями
+/// набранное в полях не считается сэкономленным, поэтому по тексту шаблона здесь не посчитать.
+pub fn record_quick_command_run(console_id: &str, command_id: &str, saved_chars: u64) -> Result<QuickCommand, String> {
     let db = conn()?;
 
     let json: String = db
@@ -476,7 +477,7 @@ pub fn record_quick_command_run(console_id: &str, command_id: &str) -> Result<Qu
         .ok_or_else(|| format!("quick command {command_id} not found"))?;
 
     cmd.run_count += 1;
-    cmd.saved_chars += cmd.command.chars().count() as u64 + 1;
+    cmd.saved_chars += saved_chars;
 
     let updated = cmd.clone();
 

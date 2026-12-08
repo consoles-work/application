@@ -484,6 +484,17 @@
     "savedMin": "≈ {{value}} 分钟",
     "savedHourMin": "≈ {{hours}} 小时 {{minutes}} 分钟"
   },
+  "quickParams": {
+    "preview": "将执行",
+    "missing": "请填写参数：{{fields}}",
+    "confirmHint": "该命令被标记为危险——运行前请检查",
+    "run": "执行",
+    "insert": "发送到终端",
+    "insertHint": "将命令粘贴到终端但不按回车，便于运行前修改",
+    "syntaxHint": "提示：命令中的 ?? 是参数，运行前会询问（git checkout ??）。多个 ?? —— 同一窗口中的多个字段；\\?? —— 字面上的“??”。",
+    "field": "参数 {{n}}",
+    "willAsk_other": "运行前将询问 {{count}} 个参数"
+  },
   "stats": {
     "title": "统计",
     "period": {

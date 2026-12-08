@@ -13,7 +13,7 @@
     post.py check                        видит ли сервис канал, может ли бот публиковать
     post.py send --text-file post.md [--image a.png --image https://…/b.jpg]
                  [--format markdown|html|text] [--silent] [--no-preview]
-                 [--at 2026-11-20T09:00+03:00 | --at 2h] [--dry-run]
+                 [--at 2026-11-20T09:00+03:00 | --at 2h] [--topic "Тема"] [--dry-run]
     post.py send --text "Коротко"        текст прямо в команде
     post.py status ID                    состояние поста и ссылка
     post.py delete ID                    отменить или удалить из канала
@@ -21,7 +21,10 @@
 
 send:
   1. Текст (из --text, --text-file или stdin) и картинки (файлы — base64,
-     ссылки — как есть) собираются в запрос.
+     ссылки — как есть) собираются в запрос. Файл ищется с поправкой на
+     имена macOS (узкий пробел в скриншотах, «\\ » из терминала, NFD);
+     не JPEG/PNG/WEBP или больше 10 МБ — пересжимается в JPEG (sips). Не
+     нашёлся — ошибка до отправки, с похожими именами из папки.
   2. Запрос уходит с ``client_ref`` и ожиданием исхода: обрыв связи —
      повтор с тем же ``client_ref``, второй пост сервис не заведёт.
   3. Итог: ссылка на пост, «запланирован на …» или ошибка с кодом.
@@ -31,10 +34,16 @@ send:
 
 import argparse
 import base64
+import difflib
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -55,7 +64,13 @@ def main() -> int:
     config = load_config()
 
     if args.command == "send" and args.dry_run:
-        body = build_body(args)
+        try:
+            body = build_body(args)
+        except ImageFailure as exc:
+            print(f"ошибка: {exc}", file=sys.stderr)
+
+            return 1
+
         shown = {**body, "images": [_short(i) for i in body["images"]]}
 
         print(json.dumps(shown, ensure_ascii=False, indent=2))
@@ -74,7 +89,7 @@ def main() -> int:
 
     try:
         return run(api, project, args)
-    except ApiFailure as exc:
+    except (ApiFailure, ImageFailure) as exc:
         print(f"ошибка: {exc}", file=sys.stderr)
 
         return 1
@@ -123,6 +138,7 @@ def build_body(args: argparse.Namespace) -> dict[str, Any]:
         **({"silent": True} if args.silent else {}),
         **({"link_preview": False} if args.no_preview else {}),
         **({"delay": args.at} if args.at else {}),
+        **({"topic": args.topic} if args.topic else {}),
         "client_ref": uuid.uuid4().hex,
     }
 
@@ -134,15 +150,144 @@ def read_text(path: str | None) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
+#: Что сервис принимает как фото — по первым байтам файла.
+IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")
+#: Потолок файла картинки у сервиса.
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+#: Длинная сторона при пересжатии большой картинки (Telegram всё равно ужмёт).
+MAX_SIDE = 2560
+#: Пробелы macOS в именах файлов: узкий неразрывный (скриншоты «… 2.05.12 PM»),
+#: неразрывный, тонкий — сравниваются как обычный.
+ODD_SPACES = dict.fromkeys(map(ord, "\u202f\u00a0\u2009\u2007"), " ")
+
+
+class ImageFailure(Exception):
+    pass
+
+
 def image_field(source: str) -> dict[str, str]:
-    """Картинка: ссылку отдаём как есть (Telegram скачает сам), файл — base64."""
+    """Картинка: ссылку отдаём как есть (Telegram скачает сам), файл — base64.
+
+    Файл: 1) найти, прощая особенности имён macOS; 2) не JPEG/PNG/WEBP или
+    больше 10 МБ (HEIC с iPhone, TIFF, GIF, огромный скриншот) — пересжать в
+    JPEG через ``sips``; 3) base64.
+    """
     if source.startswith(("https://", "http://")):
         return {"url": source}
 
-    path = Path(source).expanduser()
-    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    # 1. Файл.
+    path = find_file(source)
+    data = path.read_bytes()
+    name = path.name
 
-    return {"filename": path.name, "data": data}
+    # 2. Пересжатие.
+    if not is_photo(data) or len(data) > MAX_IMAGE_BYTES:
+        data = to_jpeg(path)
+        name = path.stem + ".jpg"
+
+    # 3. base64.
+    return {"filename": name, "data": base64.b64encode(data).decode("ascii")}
+
+
+def find_file(source: str) -> Path:
+    """Путь к файлу как есть, а не нашёлся — по частям, сравнивая имена без
+    различий в пробелах, регистре и нормализации Юникода (NFC/NFD), и с
+    раскрытым «\\ » из пути, перетащенного в терминал."""
+    raw = source.strip().strip("'\"")
+    candidates = [raw, re.sub(r"\\(.)", r"\1", raw)] if "\\" in raw else [raw]
+
+    for text in candidates:
+        path = Path(text).expanduser()
+
+        if path.is_file():
+            return path
+
+        found = _match_parts(path)
+
+        if found is not None:
+            return found
+
+    path = Path(candidates[-1]).expanduser()
+    near = _similar(path)
+    hint = f"; похожие в папке: {', '.join(near)}" if near else ""
+
+    raise ImageFailure(f"нет файла {source}{hint}")
+
+
+def _loose(name: str) -> str:
+    return unicodedata.normalize("NFC", name).translate(ODD_SPACES).casefold()
+
+
+def _match_parts(path: Path) -> Path | None:
+    """Пройти путь от корня, на каждом шаге беря единственное «то же» имя."""
+    if not path.is_absolute():
+        path = Path.cwd() / path
+
+    current = Path(path.anchor)
+
+    for part in path.parts[1:]:
+        exact = current / part
+
+        if exact.exists():
+            current = exact
+
+            continue
+
+        try:
+            same = [c for c in current.iterdir() if _loose(c.name) == _loose(part)]
+        except OSError:
+            return None
+
+        if len(same) != 1:
+            return None
+
+        current = same[0]
+
+    return current if current.is_file() else None
+
+
+def _similar(path: Path) -> list[str]:
+    try:
+        names = [c.name for c in path.parent.iterdir() if c.is_file()]
+    except OSError:
+        return []
+
+    loose = {_loose(n): n for n in names}
+    close = difflib.get_close_matches(_loose(path.name), list(loose), n=3, cutoff=0.6)
+
+    return [loose[c] for c in close]
+
+
+def is_photo(data: bytes) -> bool:
+    webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+    return webp or data.startswith(IMAGE_MAGIC)
+
+
+def to_jpeg(path: Path) -> bytes:
+    """Пересжать в JPEG не длиннее ``MAX_SIDE`` по большей стороне (macOS ``sips``)."""
+    if not shutil.which("sips"):
+        raise ImageFailure(
+            f"{path.name}: не JPEG/PNG/WEBP или больше 10 МБ, а sips (macOS) нет — "
+            "пересохраните в JPEG или PNG"
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "image.jpg"
+        command = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85"]
+        command += ["-Z", str(MAX_SIDE), str(path), "--out", str(out)]
+        # Список аргументов без shell: путь к картинке не исполняется.
+        done = subprocess.run(command, capture_output=True, text=True)  # noqa: S603
+
+        if done.returncode != 0 or not out.is_file():
+            raise ImageFailure(f"{path.name}: не удалось перевести в JPEG: {done.stderr.strip()}")
+
+        data = out.read_bytes()
+
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ImageFailure(f"{path.name}: и после пересжатия больше 10 МБ")
+
+    return data
 
 
 def report_post(post: dict[str, Any]) -> int:
@@ -292,6 +437,7 @@ def parse_args() -> argparse.Namespace:
     send.add_argument("--silent", action="store_true", help="без звука у подписчиков")
     send.add_argument("--no-preview", action="store_true", help="без превью ссылок")
     send.add_argument("--at", help="когда: 2h, 30m или 2026-11-20T09:00+03:00")
+    send.add_argument("--topic", help="тема группы с темами (нет — бот заведёт)")
     send.add_argument("--dry-run", action="store_true", help="показать запрос, не отправляя")
 
     status = sub.add_parser("status", help="состояние поста")

@@ -7,6 +7,7 @@ import type { QuickCommand, QuickCommandColor } from "../../types";
 import { QUICK_COMMAND_COLORS, quickCommandHex } from "../../lib/quickCommandColors";
 import { moveWithinGroup } from "../../lib/quickCommandGroups";
 import { applyDraft, toDraft, EMPTY_DRAFT, type Draft } from "../../lib/quickCommandDraft";
+import { parseTemplate } from "../../lib/quickCommandParams";
 import type { SuggestOption } from "../SuggestInput";
 import { SuggestInput } from "../SuggestInput";
 
@@ -150,6 +151,7 @@ export function QuickCommandForm({
           className={`${inputCls} font-mono text-xs resize-y`}
         />
         <div className="text-2xs text-text-muted mt-1">{t("quickCommands.commandHint")}</div>
+        <ParamsHint command={draft.command} />
       </div>
       <div>
         <div className="text-2xs text-text-muted mb-1">{t("quickCommands.description")}</div>
@@ -239,6 +241,17 @@ export function IconButton({
       {children}
     </button>
   );
+}
+
+// Сколько полей команда спросит перед запуском, или подсказка, как их добавить
+function ParamsHint({ command }: { command: string }) {
+  const { t } = useTranslation();
+
+  const count = parseTemplate(command).fields.length;
+
+  if (count === 0) return <div className="text-2xs text-text-muted mt-0.5">{t("quickParams.syntaxHint")}</div>;
+
+  return <div className="text-2xs text-accent mt-0.5">{t("quickParams.willAsk", { count })}</div>;
 }
 
 // Как кнопка будет выглядеть в панели под терминалом

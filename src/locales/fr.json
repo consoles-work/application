@@ -484,6 +484,18 @@
     "savedMin": "≈ {{value}} min",
     "savedHourMin": "≈ {{hours}} h {{minutes}} min"
   },
+  "quickParams": {
+    "preview": "Sera exécuté",
+    "missing": "Remplissez les paramètres : {{fields}}",
+    "confirmHint": "Cette commande est marquée comme dangereuse — vérifiez-la avant de l'exécuter",
+    "run": "Exécuter",
+    "insert": "Dans le terminal",
+    "insertHint": "Coller la commande dans le terminal sans Entrée, pour la modifier avant de l'exécuter",
+    "syntaxHint": "Astuce : ?? dans la commande est un paramètre demandé avant l'exécution (git checkout ??). Plusieurs ?? — plusieurs champs dans une seule fenêtre ; \\?? — un « ?? » littéral.",
+    "field": "Paramètre {{n}}",
+    "willAsk_one": "Demandera {{count}} paramètre avant l'exécution",
+    "willAsk_other": "Demandera {{count}} paramètres avant l'exécution"
+  },
   "stats": {
     "title": "Statistiques",
     "period": {

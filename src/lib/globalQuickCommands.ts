@@ -100,12 +100,12 @@ export function missingDefaults(commands: QuickCommand[], t: TFunction): QuickCo
 }
 
 /**
- * +1 запуск команды. Символы — по тексту команды, +1 за Enter: та же формула,
- * что у команд консоли в record_quick_command_run (db.rs) и в TerminalPanel.tsx.
+ * +1 запуск команды. saved — сэкономленные символы этого запуска, считает
+ * savedChars (quickCommandParams.ts) — то же число получает record_quick_command_run (db.rs).
  */
-export function countRun(commands: QuickCommand[], id: string): QuickCommand[] {
+export function countRun(commands: QuickCommand[], id: string, saved: number): QuickCommand[] {
   return commands.map((c) =>
-    c.id === id ? { ...c, runCount: (c.runCount ?? 0) + 1, savedChars: (c.savedChars ?? 0) + [...c.command].length + 1 } : c
+    c.id === id ? { ...c, runCount: (c.runCount ?? 0) + 1, savedChars: (c.savedChars ?? 0) + saved } : c
   );
 }
 

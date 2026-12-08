@@ -390,8 +390,8 @@ pub fn set_console_quick_commands(id: String, commands: Vec<QuickCommand>) -> Re
 
 /// Учесть запуск быстрой команды (счётчик + «сэкономленные» символы), вернуть обновлённую команду
 #[tauri::command]
-pub fn record_quick_command_run(console_id: String, command_id: String) -> Result<QuickCommand, String> {
-    crate::db::record_quick_command_run(&console_id, &command_id)
+pub fn record_quick_command_run(console_id: String, command_id: String, saved_chars: u64) -> Result<QuickCommand, String> {
+    crate::db::record_quick_command_run(&console_id, &command_id, saved_chars)
 }
 
 /// Установить/снять пометку "опасно" для проекта или консоли
