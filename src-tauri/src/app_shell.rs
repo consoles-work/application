@@ -12,8 +12,10 @@
 //     (штатный показывает только текст); Cmd+Q идёт через подтверждение выхода
 //     (штатный пункт завершает процесс напрямую, минуя приложение).
 //
-// Закрытие окна: включено «сворачивать в трей» — окно прячется, иначе —
-// подтверждение выхода.
+// Закрытие главного окна: включено «сворачивать в трей» — окно прячется, иначе —
+// подтверждение выхода. Другие окна (тренажёр печати) просто закрываются.
+// open_typing_window — окно тренажёра печати: одно на приложение, повторный вызов
+// показывает уже открытое.
 // Повторный запуск: второй процесс не стартует, первый показывает своё окно.
 // На macOS запуск из Dock/«Программ» приходит не вторым процессом, а событием
 // Reopen — окно, спрятанное в трей, показываем и там.
@@ -29,6 +31,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Window, WindowEvent};
 
 const MAIN_WINDOW: &str = "main";
+const TYPING_WINDOW: &str = "typing";
 const TRAY_ID: &str = "main_tray";
 
 /// Диалог выхода уже на экране
@@ -74,6 +77,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let WindowEvent::CloseRequested { api, .. } = event else { return };
 
+    if window.label() != MAIN_WINDOW {
+        return;
+    }
+
     api.prevent_close();
 
     if crate::db::get_setting_bool("ui.closeToTray", true) {
@@ -103,6 +110,25 @@ pub fn show_main_window(app: &AppHandle) {
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
+}
+
+/// Окно тренажёра печати (src/components/typing/TypingWindow.tsx): есть — показать,
+/// нет — создать. Та же сборка фронта, окно выбирается параметром ?window=typing.
+pub fn open_typing_window(app: &AppHandle, title: &str) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(TYPING_WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+
+    tauri::WebviewWindowBuilder::new(app, TYPING_WINDOW, tauri::WebviewUrl::App("index.html?window=typing".into()))
+        .title(title)
+        .inner_size(1060.0, 720.0)
+        .min_inner_size(720.0, 520.0)
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Спросить подтверждение и завершить приложение при согласии

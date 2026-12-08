@@ -16,6 +16,8 @@ import { findConsole } from "./tree";
 //  2. Окно видно — «приложение открыто».
 //  3. Окно в фокусе и ввод был не дальше IDLE_MS назад — «активная работа» и
 //     время активной вкладки консоли.
+// Тренажёр печати пишет свои метрики typing_* из своего окна (typingStats.ts):
+// у окна своя копия этого модуля, учёт времени (startUsageTracking) там не запускается.
 // Сброс в БД: в БД — целые; дробные остатки секунд копятся к следующему сбросу.
 // Не записалось — пакет возвращается в очередь до следующей попытки.
 
@@ -32,6 +34,10 @@ export const METRICS = {
   qcChars: "qc_saved_chars",      // «не набранные» символы быстрых команд
   aiMessages: "ai_messages",      // отправленные AI-сообщения
   wikiEdits: "wiki_edits",        // сохранения wiki (одна правка ≈ серия изменений)
+  typingSec: "typing_sec",        // тренажёр печати: время, пока идёт тест или урок
+  typingChars: "typing_chars",    // тренажёр: верные нажатия
+  typingErrors: "typing_errors",  // тренажёр: ошибочные нажатия
+  typingTests: "typing_tests",    // тренажёр: законченные тесты и уроки
 } as const;
 
 export type MetricName = (typeof METRICS)[keyof typeof METRICS];

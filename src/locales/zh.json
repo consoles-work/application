@@ -232,7 +232,7 @@
     "agentsClaudeCliNote": "本地引擎：claude 以子进程运行，使用你自己的订阅，无需 API 密钥。工具和外部 MCP 服务器均已禁用。",
     "tabSecurity": "安全",
     "statsEnabled": "使用统计",
-    "statsNote": "工作时间、终端输入、快捷命令——仅本地保存 30 天。标题栏中的 📊 按钮。",
+    "statsNote": "工作时间、终端输入、快捷命令、打字训练——仅本地保存 30 天。标题栏中的 📊 按钮。",
     "tabQuick": "快捷命令"
   },
   "dialogs": {
@@ -540,7 +540,13 @@
     "cleared": "统计已清除",
     "durSec": "{{value}} 秒",
     "durMin": "{{value}} 分钟",
-    "durHourMin": "{{hours}} 小时 {{minutes}} 分钟"
+    "durHourMin": "{{hours}} 小时 {{minutes}} 分钟",
+    "typingTitle": "打字训练",
+    "typingTime": "时间",
+    "typingTests": "测试与课程",
+    "typingSpeed": "平均速度",
+    "typingWpm": "{{wpm}} wpm",
+    "typingAcc": "准确率"
   },
   "about": {
     "title": "关于",
@@ -961,5 +967,78 @@
     "rename": "重命名",
     "renamePlaceholder": "密钥名称",
     "renamed": "密钥已重命名：“{{name}}”"
+  },
+  "typing": {
+    "title": "打字训练",
+    "openTooltip": "打字训练 — 独立窗口",
+    "tab": {
+      "practice": "Practice",
+      "learn": "Learn",
+      "practiceTooltip": "速度测试：终端命令、代码、英文单词",
+      "learnTooltip": "QWERTY 盲打课程"
+    },
+    "soundOn": "开启按键声音",
+    "soundOff": "关闭按键声音",
+    "credits": "",
+    "bestWpm": "最佳：{{wpm}} wpm",
+    "typeToStart": "开始输入",
+    "practiceHint": "Tab / Esc — 重新开始 · Backspace — 退格 · Alt+Backspace — 删除整个单词",
+    "practiceResultHint": "Enter / Tab — 下一次测试",
+    "newBest": "新纪录！",
+    "newBestWas": "新纪录！之前 {{wpm}} wpm",
+    "charsTooltip": "正确 / 错误 / 多余 / 遗漏",
+    "wpmHistory": "每秒速度（虚线 — raw）",
+    "stageSub": {
+      "00": "热身：4 个阶段，每段 15 秒",
+      "01": "食指基准键",
+      "02": "中指与节奏",
+      "03": "无名指控制",
+      "04": "小指与整个基准行",
+      "05": "食指内侧伸展",
+      "06": "基准行上的英文单词",
+      "07": "仅左手",
+      "08": "仅右手",
+      "09": "上排与基准行衔接",
+      "10": "下排与基准行衔接",
+      "11": "左右手交替",
+      "12": "全键盘，薄弱键更常出现"
+    },
+    "guide": {
+      "masked": "提示：只显示本课按键",
+      "full": "提示：显示整个键盘",
+      "blind": "不显示键盘 — 盲打"
+    },
+    "runMode": {
+      "drill": "直到课程文本结束",
+      "timed": "60 秒",
+      "endless": "无尽模式 — 按 Enter 结束"
+    },
+    "finger": {
+      "L_PINKY": "左手小指",
+      "L_RING": "左手无名指",
+      "L_MIDDLE": "左手中指",
+      "L_INDEX": "左手食指",
+      "THUMB": "拇指 · 空格",
+      "R_INDEX": "右手食指",
+      "R_MIDDLE": "右手中指",
+      "R_RING": "右手无名指",
+      "R_PINKY": "右手小指"
+    },
+    "warmupPhase": {
+      "0": "1/4 基准 f j d k",
+      "1": "2/4 基准行",
+      "2": "3/4 上下排",
+      "3": "4/4 完整"
+    },
+    "dojoHint": "Tab / Esc — 重新开始 · ← / → — 课程",
+    "dojoEndlessHint": "Enter — 结束 · Tab — 重新开始 · ← / → — 课程",
+    "dojoResultHint": "Enter / Tab — 再来一次 · ← / → — 其他课程",
+    "rhythm": "节奏",
+    "handBalance": "双手平衡：左右手正确击键占比",
+    "heat": {
+      "good": "快",
+      "slow": "慢",
+      "bad": "错误"
+    }
   }
 }

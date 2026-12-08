@@ -232,7 +232,7 @@
     "agentsClaudeCliNote": "Local engine: the claude binary runs as a subprocess on your own subscription. No API key needed. Tools and external MCP servers are disabled.",
     "tabSecurity": "Security",
     "statsEnabled": "Usage statistics",
-    "statsNote": "Working time, terminal input, quick commands — stored locally for 30 days. 📊 button in the title bar.",
+    "statsNote": "Working time, terminal input, quick commands, typing trainer — stored locally for 30 days. 📊 button in the title bar.",
     "tabQuick": "Quick commands"
   },
   "dialogs": {
@@ -541,7 +541,13 @@
     "cleared": "Statistics cleared",
     "durSec": "{{value}} s",
     "durMin": "{{value}} min",
-    "durHourMin": "{{hours}} h {{minutes}} min"
+    "durHourMin": "{{hours}} h {{minutes}} min",
+    "typingTitle": "Typing trainer",
+    "typingTime": "Time",
+    "typingTests": "Tests and lessons",
+    "typingSpeed": "Average speed",
+    "typingWpm": "{{wpm}} wpm",
+    "typingAcc": "Accuracy"
   },
   "about": {
     "title": "About",
@@ -962,5 +968,78 @@
     "rename": "Rename",
     "renamePlaceholder": "Key name",
     "renamed": "Key renamed: “{{name}}”"
+  },
+  "typing": {
+    "title": "Typing trainer",
+    "openTooltip": "Typing trainer — separate window",
+    "tab": {
+      "practice": "Practice",
+      "learn": "Learn",
+      "practiceTooltip": "Speed test: terminal commands, code, English words",
+      "learnTooltip": "QWERTY touch-typing lessons"
+    },
+    "soundOn": "Turn key sounds on",
+    "soundOff": "Turn key sounds off",
+    "credits": "",
+    "bestWpm": "best: {{wpm}} wpm",
+    "typeToStart": "start typing",
+    "practiceHint": "Tab / Esc — restart · Backspace — back · Alt+Backspace — whole word",
+    "practiceResultHint": "Enter / Tab — next test",
+    "newBest": "New best!",
+    "newBestWas": "New best! Was {{wpm}} wpm",
+    "charsTooltip": "correct / incorrect / extra / missed",
+    "wpmHistory": "speed per second (dashed — raw)",
+    "stageSub": {
+      "00": "warmup: 4 phases of 15 seconds",
+      "01": "index finger home anchors",
+      "02": "middle finger anchors & rhythm",
+      "03": "ring finger control",
+      "04": "pinky anchors & full home row",
+      "05": "index inner reach",
+      "06": "real English words on home row",
+      "07": "left hand only",
+      "08": "right hand only",
+      "09": "top row reaches & home row links",
+      "10": "bottom row reaches & home row links",
+      "11": "left ↔ right cross-hand flow",
+      "12": "full keyboard, weak keys more often"
+    },
+    "guide": {
+      "masked": "Guide: only the lesson keys are shown",
+      "full": "Guide: full keyboard",
+      "blind": "No keyboard — blind"
+    },
+    "runMode": {
+      "drill": "Until the end of the lesson text",
+      "timed": "60 seconds",
+      "endless": "Endless — Enter to finish"
+    },
+    "finger": {
+      "L_PINKY": "left pinky",
+      "L_RING": "left ring",
+      "L_MIDDLE": "left middle",
+      "L_INDEX": "left index",
+      "THUMB": "thumb · space",
+      "R_INDEX": "right index",
+      "R_MIDDLE": "right middle",
+      "R_RING": "right ring",
+      "R_PINKY": "right pinky"
+    },
+    "warmupPhase": {
+      "0": "1/4 anchors f j d k",
+      "1": "2/4 home row",
+      "2": "3/4 top & bottom",
+      "3": "4/4 full flow"
+    },
+    "dojoHint": "Tab / Esc — restart · ← / → — lesson",
+    "dojoEndlessHint": "Enter — finish · Tab — restart · ← / → — lesson",
+    "dojoResultHint": "Enter / Tab — retry · ← / → — another lesson",
+    "rhythm": "rhythm",
+    "handBalance": "Hand balance: share of correct keystrokes per hand",
+    "heat": {
+      "good": "fast",
+      "slow": "slow",
+      "bad": "errors"
+    }
   }
 }

@@ -167,6 +167,13 @@ export async function setSetting(key: string, value: string): Promise<void> {
   return invoke("set_setting", { key, value });
 }
 
+// ── Окна ──
+
+/** Окно тренажёра печати (app_shell.rs): открыть или показать уже открытое */
+export async function openTypingWindow(title: string): Promise<void> {
+  return invoke("open_typing_window", { title });
+}
+
 // ── Пароль на вход ──
 
 export async function isPasswordSet(): Promise<boolean> {

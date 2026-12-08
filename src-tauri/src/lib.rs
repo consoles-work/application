@@ -139,6 +139,7 @@ pub fn run() {
             quit_app,
             reset_quit_dialog,
             update_tray_language,
+            open_typing_window,
             enable_autostart,
             disable_autostart,
             get_autostart_status,

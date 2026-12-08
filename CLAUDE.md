@@ -86,6 +86,7 @@ SSH passphrase автоподставляется через `ssh-add`, паро
 - **AI-панель**: `AiPanel.tsx` — чат с историей в SQLite, стриминг SSE, позиция right/bottom (resizable). Провайдеры: OpenAI, Anthropic (`src/lib/aiProviders.ts`). API-ключи хранятся в зашифрованной SQLite как `ai.apiKey.openai` / `ai.apiKey.anthropic`.
 - **Локализация**: i18next, 5 языков (ru/en/zh/fr/kk), файлы `src/locales/*.json`.
 - **Темы**: 18 тем (9 тёмных + 9 светлых, флаг `dark` у темы), CSS-переменные, мгновенная смена. Функции в `src/lib/themes.ts`.
+- **Тренажёр печати** (порт TapType, MIT): `src/lib/typing/` — движки `practice.ts` (тест скорости) и `dojo.ts` (уроки LEARN, необязательная часть), паки TapType в `data/`, свой режим `terminalCommands.ts` (настоящие команды, режим по умолчанию), `keyboard.ts` (ввод по физическим клавишам при нелатинской раскладке), `sound.ts`, рекорды — настройки `typing.best` / `typing.progress`, статистика — метрики `typing_*` через `typingStats.ts`. Окно — `src/components/typing/`.
 - **SSH-ключи**: `src-tauri/src/ssh_keys.rs` — локальный скан `~/.ssh`, файлов ключей из консолей и `IdentityFile`, разбор `~/.ssh/config` (+ `Include`), `ssh-add -l`; формат и шифрование ключа — по заголовку файла, отпечаток и randomart — свой код (совпадает с `ssh-keygen`), создание ED25519 — крейт `ssh-key`. Команды `scan_ssh_keys`, `inspect_ssh_key`, `fix_ssh_permissions`, `generate_ssh_key`. Аудит — `src/lib/sshAudit.ts` (чистые функции), окно — `SshKeysDialog.tsx`. К серверам не подключается.
 - **Хранилище SSH-ключей**: `src-tauri/src/ssh_vault.rs` — импорт ключа из файла в БД (публичная часть: заголовок OpenSSH → `.pub` рядом → `ssh-keygen -y`), без дублей по отпечатку, удаление, сохранение в файл. Команды `list_stored_ssh_keys`, `import_ssh_key`, `rename_stored_ssh_key`, `delete_stored_ssh_key`, `save_stored_ssh_key`; ошибки — коды, фронт переводит (`sshVault.err.*`, `vaultErrorText`). Фронт: стор `storedSshKeys`, `src/lib/sshVault.ts`, поле `SshKeyField` в `ConsoleForm.tsx` («Файл / Хранилище»), ключи хранилища в `auditSsh` под путём `vault:<id>`.
 
@@ -96,7 +97,8 @@ SSH passphrase автоподставляется через `ssh-add`, паро
 ### Трей и автозапуск (macOS)
 
 - **Системный трей, меню приложения macOS, выход**: `src-tauri/src/app_shell.rs` (`install` вызывается из `setup()` в `lib.rs`). Меню трея: "Открыть" + "Выход"; Cmd+Q и «Выход» идут через `confirm_quit`.
-- **CloseRequested** (`app_shell::on_window_event`): настройка `ui.closeToTray` (bool) — `true` прячет окно в трей, `false` — подтверждение выхода.
+- **CloseRequested** (`app_shell::on_window_event`): только для главного окна — настройка `ui.closeToTray` (bool) — `true` прячет окно в трей, `false` — подтверждение выхода. Другие окна (тренажёр печати) закрываются как обычно.
+- **Второе окно — тренажёр печати** (`typing`): `app_shell::open_typing_window` (команда `open_typing_window`, async), та же сборка фронта с `?window=typing` — `main.tsx` монтирует `TypingWindow` отдельным чанком вместо `App`. Права — своя capability `capabilities/typing.json` (`core:default`); у окна своя копия стора и модулей, общее с главным — только БД (настройки, `usage_stats`).
 - **Автозапуск**: `tauri-plugin-autostart`, `MacosLauncher::LaunchAgent`. Команды: `enable_autostart`, `disable_autostart`, `get_autostart_status`. Настройка в Settings → Интерфейс.
 - Capability: `core:tray:default`, `autostart:allow-*` в `capabilities/default.json`.
 
@@ -111,7 +113,7 @@ HTML5 DnD API **не работает в Tauri WebKit** — использует
 
 ### Текущее состояние
 
-MVP завершён полностью. Все панели рабочие. PTY, SSH (key + passphrase + password), wiki, AI-чат (OpenAI + Anthropic + Ollama, история в SQLite), экспорт/импорт (.dchub, AES-256-GCM, выборочный по воркспейсам, wiki с корректной перепривязкой ID, AI-чаты, настройки приложения), публичный экспорт списка серверов в .md (без секретов, поле «Хостинг» `consoles.hosting`), быстрые команды консоли (кнопки под терминалом, JSON-колонка `consoles.quick_commands`, едут в шифрованном экспорте вместе с деревом; счётчики `runCount`/`savedChars` увеличивает команда `record_quick_command_run`, оценка сэкономленного времени — `src/lib/quickCommandStats.ts`; группы — поле `group`, боксы под терминалом, `src/lib/quickCommandGroups.ts`; параметры — `??` в тексте команды, окно ввода с предпросмотром `dialogs/QuickCommandParamsDialog.tsx`, разбор и сэкономленные символы — `src/lib/quickCommandParams.ts`, последние значения — настройка `quickCommands.paramValues`), глобальные быстрые команды для всех консолей (настройка `quickCommands.global`, стандартный набор и счётчики — `src/lib/globalQuickCommands.ts`; панель под терминалом по кнопке ⚡ в заголовке, `ui.showGlobalQuick`; таблица по группам — «Настройки → Быстрые команды», `GlobalQuickCommandsTab.tsx`; форма общая с командами консоли — `dialogs/QuickCommandEditor.tsx`), перетаскивание в дереве (порядок воркспейсов/проектов/консолей, проект в другой воркспейс, консоль в другой проект), системный трей, один экземпляр приложения (`tauri-plugin-single-instance`), автозапуск, 18 тем, 5 языков локализации, шифрование БД (SQLCipher) — всё реализовано.
+MVP завершён полностью. Все панели рабочие. PTY, SSH (key + passphrase + password), wiki, AI-чат (OpenAI + Anthropic + Ollama, история в SQLite), экспорт/импорт (.dchub, AES-256-GCM, выборочный по воркспейсам, wiki с корректной перепривязкой ID, AI-чаты, настройки приложения), публичный экспорт списка серверов в .md (без секретов, поле «Хостинг» `consoles.hosting`), быстрые команды консоли (кнопки под терминалом, JSON-колонка `consoles.quick_commands`, едут в шифрованном экспорте вместе с деревом; счётчики `runCount`/`savedChars` увеличивает команда `record_quick_command_run`, оценка сэкономленного времени — `src/lib/quickCommandStats.ts`; группы — поле `group`, боксы под терминалом, `src/lib/quickCommandGroups.ts`; параметры — `??` в тексте команды, окно ввода с предпросмотром `dialogs/QuickCommandParamsDialog.tsx`, разбор и сэкономленные символы — `src/lib/quickCommandParams.ts`, последние значения — настройка `quickCommands.paramValues`), глобальные быстрые команды для всех консолей (настройка `quickCommands.global`, стандартный набор и счётчики — `src/lib/globalQuickCommands.ts`; панель под терминалом по кнопке ⚡ в заголовке, `ui.showGlobalQuick`; таблица по группам — «Настройки → Быстрые команды», `GlobalQuickCommandsTab.tsx`; форма общая с командами консоли — `dialogs/QuickCommandEditor.tsx`), тренажёр слепой печати в отдельном окне (порт TapType: тест скорости на командах терминала/коде/английском, уроки, метрики в статистике), перетаскивание в дереве (порядок воркспейсов/проектов/консолей, проект в другой воркспейс, консоль в другой проект), системный трей, один экземпляр приложения (`tauri-plugin-single-instance`), автозапуск, 18 тем, 5 языков локализации, шифрование БД (SQLCipher) — всё реализовано.
 
 ### Чеклист добавления новой Tauri-команды
 
@@ -137,6 +139,7 @@ src/                              — Frontend (TypeScript + React)
     appInfo.ts                    — версия, ссылки на сайт и GitHub, openExternal
     sshAudit.ts                   — аудит SSH-ключей и консолей для окна «SSH-ключи»
     sshVault.ts                   — ключи хранилища приложения: ключ консоли, строка аудита, текст ошибки
+    typing/                       — тренажёр печати: движки, паки TapType, команды режима terminal, звук, рекорды
   components/
     Layout.tsx                    — 4 панели + resizable-сплиттеры
     TreePanel.tsx                 — дерево + поиск + Export/Import кнопки
@@ -148,6 +151,7 @@ src/                              — Frontend (TypeScript + React)
     CommandPalette.tsx, ContextMenu.tsx, Toast.tsx
     AboutDialog.tsx               — «О программе» (меню macOS + Настройки → Интерфейс)
     SshKeysDialog.tsx             — «SSH-ключи»: инвентаризация и аудит (кнопка с ключом в заголовке)
+    typing/                       — окно тренажёра печати (кнопка ⌨ в заголовке): TypingWindow, PracticeView, DojoView
     dialogs/                      — Create/Edit диалоги
   types/index.ts                  — TypeScript-интерфейсы (зеркало Rust-структур)
   locales/ru.json en.json zh.json fr.json kk.json
@@ -156,7 +160,7 @@ src/                              — Frontend (TypeScript + React)
 src-tauri/src/                    — Backend (Rust)
   main.rs                         — точка входа десктопа: вызывает lib::run()
   lib.rs                          — сборка приложения: модули, плагины, регистрация ~60 команд
-  app_shell.rs                    — трей, меню приложения macOS, закрытие окна, подтверждение выхода
+  app_shell.rs                    — трей, меню приложения macOS, закрытие окна, подтверждение выхода, окно тренажёра печати
   ai_local.rs                     — локальный AI-движок (Claude Code CLI подпроцессом)
   security.rs                     — пароль на вход (Argon2id-хеш)
   commands.rs                     — #[tauri::command] функции + Rust-структуры

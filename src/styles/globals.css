@@ -664,3 +664,25 @@ body,
 .drag-region {
   -webkit-app-region: drag;
 }
+
+/* ── Тренажёр печати: курсор ── */
+@keyframes typing-caret-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+/* Курсор на символе: черта слева, не меняет ширину */
+.typing-caret {
+  box-shadow: inset 2px 0 0 rgb(var(--accent));
+  animation: typing-caret-blink 1s ease-in-out infinite;
+}
+
+/* Курсор после набранного слова: нулевая ширина, чтобы строка не переносилась */
+.typing-caret-end {
+  display: inline-block;
+  width: 0;
+  height: 1.1em;
+  vertical-align: -0.15em;
+  border-left: 2px solid rgb(var(--accent));
+  animation: typing-caret-blink 1s ease-in-out infinite;
+}

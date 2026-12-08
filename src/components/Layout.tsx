@@ -5,15 +5,16 @@ import { TerminalPanel } from "./TerminalPanel";
 import { WikiPanel } from "./WikiPanel";
 import { AiPanel } from "./AiPanel";
 import { useTranslation } from "react-i18next";
-import { Bot, BarChart3, KeyRound, Zap } from "lucide-react";
+import { Bot, BarChart3, Keyboard, KeyRound, Zap } from "lucide-react";
 import { APP_NAME, SITE_URL, displayUrl, openExternal } from "../lib/appInfo";
 import { GLOBAL_QUICK_VISIBLE_KEY } from "../lib/globalQuickCommands";
+import { openTypingWindow } from "../lib/tauriCommands";
 
 // ══════════════════════════════════════
 // Layout — заголовок окна и четыре панели
 // ══════════════════════════════════════
 // Дерево | терминал (+ AI снизу) | AI справа | wiki. Панели скрываются кнопками
-// в заголовке и горячими клавишами; там же — панель глобальных быстрых команд
+// в заголовке и горячими клавишами; там же — тренажёр печати (отдельное окно) и панель глобальных быстрых команд
 // под терминалом (видимость переживает перезапуск); границы между ними тянутся мышью в
 // пределах MIN–MAX. Ширина дерева запоминается между запусками, остальные
 // размеры — только до перезапуска.
@@ -160,6 +161,13 @@ export function Layout({ onOpenSettings, onOpenStats, onOpenSshKeys, sshKeysAler
               {sshKeysAlert > 0 && <span className="absolute top-0.5 right-1 w-1.5 h-1.5 rounded-full bg-red-500" />}
             </button>
           )}
+          <button
+            onClick={() => openTypingWindow(t("typing.title")).catch((e) => console.warn("typing window", e))}
+            className="px-2 py-1 rounded text-2xs text-text-muted hover:text-text-secondary flex items-center"
+            title={t("typing.openTooltip")}
+          >
+            <Keyboard className="w-3 h-3" />
+          </button>
           {onOpenStats && (
             <button
               onClick={onOpenStats}

@@ -232,7 +232,7 @@
     "agentsClaudeCliNote": "Moteur local : le binaire claude s'exécute en sous-processus avec votre propre abonnement. Aucune clé API requise. Les outils et les serveurs MCP externes sont désactivés.",
     "tabSecurity": "Sécurité",
     "statsEnabled": "Statistiques d’utilisation",
-    "statsNote": "Temps de travail, saisie dans le terminal, commandes rapides — stockés localement 30 jours. Bouton 📊 dans la barre de titre.",
+    "statsNote": "Temps de travail, saisie dans le terminal, commandes rapides, entraîneur de frappe — stockés localement 30 jours. Bouton 📊 dans la barre de titre.",
     "tabQuick": "Commandes rapides"
   },
   "dialogs": {
@@ -541,7 +541,13 @@
     "cleared": "Statistiques effacées",
     "durSec": "{{value}} s",
     "durMin": "{{value}} min",
-    "durHourMin": "{{hours}} h {{minutes}} min"
+    "durHourMin": "{{hours}} h {{minutes}} min",
+    "typingTitle": "Entraîneur de frappe",
+    "typingTime": "Temps",
+    "typingTests": "Tests et leçons",
+    "typingSpeed": "Vitesse moyenne",
+    "typingWpm": "{{wpm}} wpm",
+    "typingAcc": "Précision"
   },
   "about": {
     "title": "À propos",
@@ -962,5 +968,78 @@
     "rename": "Renommer",
     "renamePlaceholder": "Nom de la clé",
     "renamed": "Clé renommée : « {{name}} »"
+  },
+  "typing": {
+    "title": "Entraîneur de frappe",
+    "openTooltip": "Entraîneur de frappe — fenêtre séparée",
+    "tab": {
+      "practice": "Practice",
+      "learn": "Learn",
+      "practiceTooltip": "Test de vitesse : commandes terminal, code, mots anglais",
+      "learnTooltip": "Leçons de dactylographie QWERTY"
+    },
+    "soundOn": "Activer le son des touches",
+    "soundOff": "Couper le son des touches",
+    "credits": "",
+    "bestWpm": "record : {{wpm}} wpm",
+    "typeToStart": "commencez à taper",
+    "practiceHint": "Tab / Échap — recommencer · Backspace — retour · Alt+Backspace — mot entier",
+    "practiceResultHint": "Entrée / Tab — test suivant",
+    "newBest": "Nouveau record !",
+    "newBestWas": "Nouveau record ! Avant : {{wpm}} wpm",
+    "charsTooltip": "corrects / erreurs / en trop / manqués",
+    "wpmHistory": "vitesse par seconde (pointillés — raw)",
+    "stageSub": {
+      "00": "échauffement : 4 phases de 15 secondes",
+      "01": "index sur les touches repères",
+      "02": "majeurs et rythme",
+      "03": "annulaires",
+      "04": "auriculaires et rangée de repos",
+      "05": "index vers l'intérieur",
+      "06": "mots anglais sur la rangée de repos",
+      "07": "main gauche seule",
+      "08": "main droite seule",
+      "09": "rangée du haut",
+      "10": "rangée du bas",
+      "11": "alternance gauche ↔ droite",
+      "12": "tout le clavier, touches faibles plus souvent"
+    },
+    "guide": {
+      "masked": "Aide : seules les touches de la leçon",
+      "full": "Aide : clavier complet",
+      "blind": "Sans clavier — à l'aveugle"
+    },
+    "runMode": {
+      "drill": "Jusqu'à la fin du texte",
+      "timed": "60 secondes",
+      "endless": "Sans fin — Entrée pour terminer"
+    },
+    "finger": {
+      "L_PINKY": "auriculaire gauche",
+      "L_RING": "annulaire gauche",
+      "L_MIDDLE": "majeur gauche",
+      "L_INDEX": "index gauche",
+      "THUMB": "pouce · espace",
+      "R_INDEX": "index droit",
+      "R_MIDDLE": "majeur droit",
+      "R_RING": "annulaire droit",
+      "R_PINKY": "auriculaire droit"
+    },
+    "warmupPhase": {
+      "0": "1/4 repères f j d k",
+      "1": "2/4 rangée de repos",
+      "2": "3/4 haut et bas",
+      "3": "4/4 flux complet"
+    },
+    "dojoHint": "Tab / Échap — recommencer · ← / → — leçon",
+    "dojoEndlessHint": "Entrée — terminer · Tab — recommencer · ← / → — leçon",
+    "dojoResultHint": "Entrée / Tab — réessayer · ← / → — autre leçon",
+    "rhythm": "rythme",
+    "handBalance": "Équilibre des mains : part des frappes correctes par main",
+    "heat": {
+      "good": "rapide",
+      "slow": "lent",
+      "bad": "erreurs"
+    }
   }
 }

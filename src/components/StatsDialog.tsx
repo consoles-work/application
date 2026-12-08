@@ -19,6 +19,8 @@ import { useEscape } from "../hooks/useEscape";
 // 2. Период (сегодня / 7 / 30 дней) фильтруется на клиенте: итоги, время по
 //    проектам (кольцо), активное время по часам или дням, консоли.
 // 3. Клик по проекту на кольце или в легенде — консоли только этого проекта.
+// Тренажёр печати (окно ⌨) — свой блок, если за период были тесты: время,
+// тесты, средняя скорость (верные нажатия / 5 за минуту) и точность.
 // Цвет проекта закрепляется по месячному рейтингу, чтобы при смене периода
 // проект не перекрашивался; не попавшие в палитру — серым «Другие».
 // Удалённые проекты и консоли — общей подписью.
@@ -135,6 +137,7 @@ export function StatsDialog({ onClose }: { onClose: () => void }) {
   const typed = m(METRICS.typed);
   const qcChars = m(METRICS.qcChars);
   const qcShare = typed + qcChars > 0 ? Math.round((qcChars * 100) / (typed + qcChars)) : 0;
+  const typing = typingSummary(data.total);
 
   const handleClear = async () => {
     const ok = await ask(t("stats.clearConfirm"), { title: t("stats.clear"), kind: "warning" });
@@ -229,6 +232,19 @@ export function StatsDialog({ onClose }: { onClose: () => void }) {
                   sub={t("stats.wikiSub", { edits: nf(m(METRICS.wikiEdits)) })}
                 />
               </div>
+
+              {/* ── Тренажёр печати ── */}
+              {typing && (
+                <section className="bg-surface-0 border border-border rounded-lg p-4">
+                  <h3 className="text-xs font-semibold text-text-primary mb-2">{t("stats.typingTitle")}</h3>
+                  <div className="grid grid-cols-4 gap-2">
+                    <MiniStat label={t("stats.typingTime")} value={formatDuration(typing.sec, t)} />
+                    <MiniStat label={t("stats.typingTests")} value={nf(typing.tests)} />
+                    <MiniStat label={t("stats.typingSpeed")} value={t("stats.typingWpm", { wpm: typing.wpm })} />
+                    <MiniStat label={t("stats.typingAcc")} value={`${typing.acc}%`} />
+                  </div>
+                </section>
+              )}
 
               {/* ── Время по проектам (кольцо) + легенда ── */}
               <section className="bg-surface-0 border border-border rounded-lg p-4">
@@ -379,6 +395,15 @@ function Tile({ label, value, sub }: { label: string; value: string; sub: string
       <div className="text-2xs text-text-muted truncate">{label}</div>
       <div className="text-lg font-semibold text-text-primary tabular-nums leading-tight mt-0.5 truncate">{value}</div>
       <div className="text-2xs text-text-secondary truncate mt-0.5" title={sub}>{sub}</div>
+    </div>
+  );
+}
+
+function MiniStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-2xs text-text-muted truncate">{label}</div>
+      <div className="text-sm font-semibold text-text-primary tabular-nums truncate">{value}</div>
     </div>
   );
 }
@@ -537,6 +562,23 @@ function Bars({
 // ══════════════════════════════════════
 // Расчёты (чистые функции)
 // ══════════════════════════════════════
+
+/** Итоги тренажёра за период; null — тренажёром не пользовались */
+function typingSummary(total: Record<string, number>): { sec: number; tests: number; wpm: number; acc: number } | null {
+  const sec = total[METRICS.typingSec] ?? 0;
+  const chars = total[METRICS.typingChars] ?? 0;
+  const errors = total[METRICS.typingErrors] ?? 0;
+
+  if (sec <= 0 && chars <= 0) return null;
+
+  return {
+    sec,
+    tests: total[METRICS.typingTests] ?? 0,
+    // Меньше 10 секунд — скорость не показательна
+    wpm: sec >= 10 ? Math.round(chars / 5 / (sec / 60)) : 0,
+    acc: chars + errors > 0 ? Math.round((chars * 1000) / (chars + errors)) / 10 : 100,
+  };
+}
 
 /** Цвет проекта — по месячному рейтингу времени в консолях (стабилен между периодами) */
 function projectColors(rows: UsageStat[], palette: string[]): Map<string, string> {

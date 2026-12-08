@@ -723,6 +723,13 @@ pub fn update_tray_language(app: tauri::AppHandle, lang: String) -> Result<(), S
     Ok(())
 }
 
+/// Окно тренажёра печати: открыть или показать уже открытое.
+/// async: создание окна из синхронной команды на Windows зависает.
+#[tauri::command]
+pub async fn open_typing_window(app: tauri::AppHandle, title: String) -> Result<(), String> {
+    crate::app_shell::open_typing_window(&app, &title)
+}
+
 /// Автозапуск при входе в систему
 #[tauri::command]
 pub fn enable_autostart(app: tauri::AppHandle) -> Result<(), String> {
