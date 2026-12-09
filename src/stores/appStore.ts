@@ -321,7 +321,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   openConsole: (consoleId, title, newInstance = false) => {
     if (!newInstance && get().activateConsole(consoleId)) return;
 
-    get().openSession({ id: `session-${Date.now()}`, console_id: consoleId, title, is_active: true });
+    // Не время: два экземпляра, открытые в одну миллисекунду, получили бы один id
+    get().openSession({ id: `session-${crypto.randomUUID()}`, console_id: consoleId, title, is_active: true });
   },
 
   openSession: (session) => {
@@ -537,7 +538,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   // ── Toast ──
   showToast: (type, message) =>
-    set((state) => ({ toasts: [...state.toasts, { id: `toast-${Date.now()}`, type, message }] })),
+    set((state) => ({ toasts: [...state.toasts, { id: `toast-${crypto.randomUUID()}`, type, message }] })),
 
   removeToast: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
 

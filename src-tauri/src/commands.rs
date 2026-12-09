@@ -751,3 +751,198 @@ pub fn get_autostart_status(app: tauri::AppHandle) -> Result<bool, String> {
 
     app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testing;
+    use serde::Serialize;
+
+    /// Интерфейсы фронта: имя → поля (по исходникам, как их видит TypeScript)
+    fn ts_interfaces() -> HashMap<String, Vec<String>> {
+        let sources = [include_str!("../../src/types/index.ts"), include_str!("../../src/lib/tauriCommands.ts")];
+
+        let mut found = HashMap::new();
+
+        for source in sources {
+            for block in source.split("export interface ").skip(1) {
+                let name: String = block.chars().take_while(|c| c.is_alphanumeric()).collect();
+
+                let Some(body) = block.split_once('{').and_then(|(_, rest)| rest.split_once("\n}")).map(|(b, _)| b) else { continue };
+
+                let fields = body
+                    .lines()
+                    .filter_map(|l| l.trim_start().split_once(':').map(|(f, _)| f.trim_end_matches('?').to_string()))
+                    .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_alphanumeric()) && !body.contains(&format!("  {f}(")))
+                    .collect();
+
+                found.insert(name, fields);
+            }
+        }
+
+        found
+    }
+
+    fn json_keys(value: &impl Serialize) -> Vec<String> {
+        let mut keys: Vec<String> = serde_json::to_value(value).unwrap().as_object().unwrap().keys().cloned().collect();
+
+        keys.sort();
+
+        keys
+    }
+
+    /// R-IPC-03: структура, которую получает фронт, — ровно поля TS-интерфейса.
+    /// Поле есть только в Rust — фронт его не видит; только в TS — всегда undefined
+    #[test]
+    fn rust_structs_match_typescript_interfaces() {
+        let ts = ts_interfaces();
+
+        let mut ws = testing::workspace("w", "w");
+        let mut proj = testing::project("p", "w");
+
+        proj.consoles.push(testing::ssh_console("c", "p"));
+        ws.projects.push(proj.clone());
+
+        let quick = QuickCommand {
+            id: "q".into(),
+            label: "l".into(),
+            command: "c".into(),
+            description: String::new(),
+            color: String::new(),
+            group: String::new(),
+            confirm: false,
+            run_count: 0,
+            saved_chars: 0,
+        };
+
+        let wiki = WikiPage {
+            id: "x".into(),
+            parent_type: "global".into(),
+            parent_id: "global".into(),
+            title: String::new(),
+            content: String::new(),
+            tags: vec![],
+            pinned: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        let session = AiSession {
+            id: "s".into(),
+            title: String::new(),
+            provider: String::new(),
+            model: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        let message =
+            AiMessage { id: "m".into(), session_id: "s".into(), role: "user".into(), content: String::new(), created_at: String::new() };
+
+        let db_info = DbInfo { path: String::new(), dir_path: String::new(), size_bytes: 0, created_at: String::new() };
+
+        let usage: UsageStat = serde_json::from_str(r#"{"day":"2026-12-09","hour":1,"metric":"m","value":1}"#).unwrap();
+
+        let preview: crate::export::ImportPreview = serde_json::from_value(serde_json::json!({
+            "exportedAt": "", "workspaceCount": 0, "projectCount": 0, "consoleCount": 0, "wikiCount": 0, "aiSessionCount": 0,
+            "aiMessageCount": 0, "settingsCount": 0, "globalQuickCount": 0, "sshKeyCount": 0, "hasPassword": false
+        }))
+        .unwrap();
+
+        let stored = crate::ssh_vault::StoredSshKey {
+            id: String::new(),
+            name: String::new(),
+            created_at: String::new(),
+            public_key_path: String::new(),
+            key_type: String::new(),
+            bits: 0,
+            fingerprint: String::new(),
+            comment: String::new(),
+            public_key: String::new(),
+            encrypted: None,
+            private_format: String::new(),
+            randomart: String::new(),
+        };
+
+        let checks: Vec<(&str, Vec<String>)> = vec![
+            ("Workspace", json_keys(&ws)),
+            ("Project", json_keys(&proj)),
+            ("ConsoleConfig", json_keys(&proj.consoles[0])),
+            ("QuickCommand", json_keys(&quick)),
+            ("WikiPage", json_keys(&wiki)),
+            ("AiSession", json_keys(&session)),
+            ("AiMessage", json_keys(&message)),
+            ("DbInfo", json_keys(&db_info)),
+            ("UsageStat", json_keys(&usage)),
+            ("ImportPreview", json_keys(&preview)),
+            ("ImportResult", json_keys(&crate::export::ImportResult::default())),
+            ("StoredSshKey", json_keys(&stored)),
+            ("SshKeyFile", json_keys(&crate::ssh_keys::SshKeyFile::default())),
+            ("SshConfigHost", json_keys(&crate::ssh_keys::SshConfigHost::default())),
+            ("SshConfigIdentity", json_keys(&crate::ssh_keys::SshConfigIdentity::default())),
+            ("SshKeysReport", json_keys(&crate::ssh_keys::SshKeysReport::default())),
+        ];
+
+        let mismatched: Vec<String> = checks
+            .into_iter()
+            .filter_map(|(name, rust)| {
+                let mut front = ts.get(name).cloned().unwrap_or_default();
+
+                front.sort();
+
+                (front != rust).then(|| format!("{name}: Rust {rust:?} ≠ TS {front:?}"))
+            })
+            .collect();
+
+        assert!(mismatched.is_empty(), "{}", mismatched.join("\n"));
+    }
+
+    /// R-IPC-04: фронт шлёт только то, что в форме, — остальное по умолчанию; новый узел — в конец
+    #[test]
+    fn create_commands_fill_defaults_and_append() {
+        let _db = testing::fresh_db();
+
+        let ws = create_workspace("W".into(), "📁".into(), "#fff".into()).unwrap();
+
+        assert_eq!((ws.sort_order, ws.is_expanded), (0, true));
+        assert_eq!(create_workspace("W2".into(), "".into(), "".into()).unwrap().sort_order, 1);
+
+        let fields: ProjectFields =
+            serde_json::from_value(serde_json::json!({"name": "P", "icon": "", "color": "", "path": "/srv", "defaultShell": "zsh"})).unwrap();
+
+        let proj = create_project(ws.id.clone(), fields).unwrap();
+
+        assert_eq!((proj.danger_label.as_str(), proj.is_danger, proj.env_vars.len()), ("PRODUCTION", false, 0));
+
+        // Старый фронт без новых полей формы — тоже подходит (`#[serde(default)]`)
+        let minimal: ConsoleFields = serde_json::from_value(serde_json::json!({"name": "local"})).unwrap();
+
+        let con = create_console(proj.id.clone(), minimal).unwrap();
+
+        assert_eq!((con.connection_type.as_str(), con.ssh_port, con.sort_order), ("local", 22, 0));
+        assert!(con.quick_commands.is_empty() && con.ssh_key_id.is_empty());
+
+        let second = create_console(proj.id.clone(), ConsoleFields { name: "b".into(), ..Default::default() }).unwrap();
+
+        assert_eq!(second.sort_order, 1);
+
+        let loaded = &crate::db::load_all_workspaces().unwrap()[0].projects[0];
+
+        assert_eq!(loaded.consoles.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["local", "b"]);
+    }
+
+    /// R-IPC-05: публичный отчёт пишется как есть, в UTF-8
+    #[test]
+    fn save_text_file_writes_utf8_as_is() {
+        let path = testing::temp_dir("text-file").join("servers.md");
+
+        let text = "# Серверы\n\n| a | `b` |\n🚀\n";
+
+        save_text_file(path.to_string_lossy().into_owned(), text.into()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        assert!(save_text_file("/nonexistent-dir/x.md".into(), "x".into()).is_err());
+    }
+}
+

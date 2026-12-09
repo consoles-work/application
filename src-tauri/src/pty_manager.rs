@@ -33,7 +33,10 @@
 //  ошибка, фронт печатает её в терминале красным.
 //
 // write / resize / kill — по id сессии; сессии нет — ошибка, фронт её глотает
-// (вкладка уже закрывается).
+// (вкладка уже закрывается). kill — как обрыв терминала: SIGHUP программе на
+// переднем плане и шеллу консоли. Одного закрытия master мало: копию его
+// дескриптора держит поток вывода, а программа, которая не читает ввод
+// (`tail -f`, `htop`, `vim`), иначе жила бы после закрытия вкладки.
 //
 // Askpass: один скрипт без секрета в папке приложения (`askpass.sh`, права 700),
 // пишется при старте. Он печатает переменную ASKPASS_SECRET_ENV, а секрет
@@ -45,7 +48,7 @@
 // секретами, которые старые версии оставляли в /tmp, и каналы ключей, оставшиеся
 // после падения (данных в них нет — содержимое канала живёт только в памяти ядра).
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -62,8 +65,9 @@ const READ_CHUNK: usize = 4096;
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-// Для событий на фронт из фонового потока
-static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+/// Шаг 5: куда уходят вывод и выход сессий из фонового потока — в приложении это
+/// события фронту, в тестах — список
+static EVENTS: OnceLock<EventSink> = OnceLock::new();
 
 static SESSIONS: OnceLock<Sessions> = OnceLock::new();
 
@@ -117,9 +121,19 @@ pub struct SpawnRequest {
 
 type Sessions = Arc<Mutex<HashMap<u32, PtySession>>>;
 
+type EventSink = Box<dyn Fn(PtyEvent) + Send + Sync>;
+
+/// Шаг 5: что сессия сообщает наружу
+enum PtyEvent {
+    Output(PtyOutput),
+    Exit(u32),
+}
+
 struct PtySession {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
+    /// Сигнал процессу консоли, пока его ждёт поток вывода
+    killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
 /// Payload события pty-output
@@ -135,18 +149,15 @@ struct PtyOutput {
 
 /// Вызывается один раз при старте приложения (setup в main.rs / lib.rs)
 pub fn init(app_handle: AppHandle) {
-    APP_HANDLE.set(app_handle).expect("AppHandle already initialized");
-
-    if SESSIONS.set(Arc::new(Mutex::new(HashMap::new()))).is_err() {
-        panic!("PTY manager already initialized");
-    }
-
-    ASKPASS.get_or_init(|| write_askpass_script(&crate::db::app_dir().join("askpass.sh")));
+    start(Box::new(move |event| {
+        // Окна уже нет (приложение закрывается) — показывать вывод некому
+        let _ = match event {
+            PtyEvent::Output(output) => app_handle.emit("pty-output", output),
+            PtyEvent::Exit(id) => app_handle.emit("pty-exit", id),
+        };
+    }));
 
     remove_legacy_secrets(Path::new("/tmp"));
-
-    // Каналы ключей от прошлого запуска (приложение упало) — пустые, но не нужны
-    let _ = std::fs::remove_dir_all(crate::db::app_dir().join(VAULT_FIFO_DIR));
 
     println!("PTY manager initialized");
 }
@@ -207,13 +218,14 @@ pub fn spawn(req: SpawnRequest) -> Result<u32, String> {
 
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let killer = child.clone_killer();
 
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
 
     sessions()
         .lock()
         .map_err(|e| e.to_string())?
-        .insert(id, PtySession { writer, master: pair.master });
+        .insert(id, PtySession { writer, master: pair.master, killer });
 
     std::thread::spawn(move || forward_output(id, reader, child));
 
@@ -246,13 +258,15 @@ pub fn resize(pty_id: u32, cols: u16, rows: u16) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Закрыть сессию: master освобождается, и шелл получает SIGHUP
+/// Закрыть сессию: обрыв терминала для её процессов, затем master освобождается
 pub fn kill(pty_id: u32) -> Result<(), String> {
     let removed = sessions().lock().map_err(|e| e.to_string())?.remove(&pty_id);
 
-    if removed.is_none() {
+    let Some(mut session) = removed else {
         return Err(not_found(pty_id));
-    }
+    };
+
+    hang_up(&mut session);
 
     println!("PTY session {} killed", pty_id);
 
@@ -262,6 +276,18 @@ pub fn kill(pty_id: u32) -> Result<(), String> {
 // ══════════════════════════════════════════════
 // Детали
 // ══════════════════════════════════════════════
+
+/// При старте (и в тестах — со своим приёмником): сессии, askpass-скрипт, уборка каналов
+fn start(events: EventSink) {
+    if EVENTS.set(events).is_err() || SESSIONS.set(Arc::new(Mutex::new(HashMap::new()))).is_err() {
+        panic!("PTY manager already initialized");
+    }
+
+    ASKPASS.get_or_init(|| write_askpass_script(&crate::db::app_dir().join("askpass.sh")));
+
+    // Каналы ключей от прошлого запуска (приложение упало) — пустые, но не нужны
+    let _ = std::fs::remove_dir_all(crate::db::app_dir().join(VAULT_FIFO_DIR));
+}
 
 /// Шаг 1: добавить ключ в ssh-agent; не вышло — ssh спросит passphrase сам
 fn add_key_to_agent(key_path: &str, passphrase: &str) {
@@ -488,11 +514,9 @@ fn env_defaults(env_vars: &HashMap<String, String>) -> Vec<(&'static str, String
 
 /// Шаг 5: пересылать вывод на фронт, пока процесс жив; затем убрать сессию, сообщить о выходе и забрать процесс
 fn forward_output(id: u32, mut reader: Box<dyn Read + Send>, mut child: Box<dyn portable_pty::Child + Send + Sync>) {
-    let app = app_handle();
+    let events = EVENTS.get().expect("PTY manager not initialized");
 
-    let emit = |data: String| {
-        app.emit("pty-output", PtyOutput { pty_id: id, data }).ok();
-    };
+    let emit = |data: String| events(PtyEvent::Output(PtyOutput { pty_id: id, data }));
 
     let mut buf = [0u8; READ_CHUNK];
 
@@ -523,12 +547,30 @@ fn forward_output(id: u32, mut reader: Box<dyn Read + Send>, mut child: Box<dyn 
         map.remove(&id);
     }
 
-    app.emit("pty-exit", id).ok();
+    events(PtyEvent::Exit(id));
 
     // PTY закрыт — процесс завершился или получил SIGHUP; забираем его, иначе он
     // остаётся зомби до выхода из приложения, а ssh-agent сессии (ключ из
     // хранилища) завершается, только когда его родителя больше нет. Код выхода не нужен
     let _ = child.wait();
+}
+
+/// kill: SIGHUP группе процессов на переднем плане терминала и шеллу консоли —
+/// то, что сделало бы ядро при обрыве терминала. Процесс уже завершился — не страшно
+#[cfg(unix)]
+fn hang_up(session: &mut PtySession) {
+    if let Some(group) = session.master.process_group_leader().filter(|g| *g > 0) {
+        // SAFETY: только отправка сигнала группе, без доступа к памяти
+        unsafe { libc::kill(-group, libc::SIGHUP) };
+    }
+
+    let _ = session.killer.kill();
+}
+
+/// kill: на Windows процесс консоли завершается сразу
+#[cfg(not(unix))]
+fn hang_up(session: &mut PtySession) {
+    let _ = session.killer.kill();
 }
 
 /// Шаг 5: достаёт из буфера всё, что уже является валидным UTF-8, оставляя
@@ -574,9 +616,6 @@ fn sessions() -> &'static Sessions {
     SESSIONS.get().expect("PTY manager not initialized")
 }
 
-fn app_handle() -> &'static AppHandle {
-    APP_HANDLE.get().expect("AppHandle not initialized")
-}
 
 #[cfg(test)]
 mod tests {
@@ -778,5 +817,347 @@ mod tests {
         let argv = shell_command("ssh user@host").get_argv().clone();
 
         assert_eq!(argv, ["sh", "-c", "ssh user@host"]);
+    }
+
+    // ── P0: секреты при запуске, ключ хранилища (docs/TESTING.md, R-PTY-*) ──
+
+    use std::sync::Once;
+
+    /// События всех сессий тестов: (id сессии, вывод); выход — `None`
+    static EVENT_LOG: Mutex<Vec<(u32, Option<String>)>> = Mutex::new(Vec::new());
+
+    /// PTY-менеджер с приёмником-списком; папка данных — тестовая
+    fn started() {
+        static START: Once = Once::new();
+
+        START.call_once(|| {
+            crate::db::testing::data_dir();
+
+            start(Box::new(|event| {
+                let entry = match event {
+                    PtyEvent::Output(o) => (o.pty_id, Some(o.data)),
+                    PtyEvent::Exit(id) => (id, None),
+                };
+
+                EVENT_LOG.lock().unwrap_or_else(|e| e.into_inner()).push(entry);
+            }));
+        });
+    }
+
+    /// Весь вывод сессии и завершилась ли она — ждём выхода не дольше `wait`
+    fn run_to_exit(id: u32, wait: Duration) -> (String, bool) {
+        let deadline = Instant::now() + wait;
+
+        loop {
+            let (output, exited) = {
+                let log = EVENT_LOG.lock().unwrap_or_else(|e| e.into_inner());
+
+                let mine: Vec<&Option<String>> = log.iter().filter(|(i, _)| *i == id).map(|(_, e)| e).collect();
+
+                (mine.iter().filter_map(|e| e.as_deref()).collect::<String>(), mine.iter().any(|e| e.is_none()))
+            };
+
+            if exited || Instant::now() > deadline {
+                return (output, exited);
+            }
+
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn request(shell: &str) -> SpawnRequest {
+        SpawnRequest { shell: shell.into(), ..Default::default() }
+    }
+
+    /// Основа остальных тестов: команда отработала, вывод пришёл, сессия убрана
+    #[cfg(unix)]
+    #[test]
+    fn spawn_forwards_output_and_exit() {
+        started();
+
+        let id = spawn(request("printf 'привет\\n'")).unwrap();
+
+        let (output, exited) = run_to_exit(id, Duration::from_secs(10));
+
+        assert!(exited);
+        assert!(output.contains("привет"), "{output:?}");
+        assert!(write(id, b"x").is_err());
+    }
+
+    /// R-PTY-12: пароль сервера — через askpass и env только этого процесса
+    #[cfg(unix)]
+    #[test]
+    fn password_goes_to_askpass_env() {
+        started();
+
+        let with = spawn(SpawnRequest { ssh_password: "pw-SECRET".into(), ..request("env") }).unwrap();
+
+        let (env, _) = run_to_exit(with, Duration::from_secs(10));
+
+        let askpass = askpass_script().expect("askpass записан при старте");
+
+        assert!(env.contains("SSH_ASKPASS_REQUIRE=force"), "{env}");
+        assert!(env.contains(&format!("SSH_ASKPASS={}", askpass.display())));
+        assert!(env.contains("CONSOLESWORK_ASKPASS_SECRET=pw-SECRET"));
+        assert!(env.contains("TERM=xterm-256color"));
+
+        // DISPLAY консоли не перетирается
+        let own_display = SpawnRequest {
+            ssh_password: "pw".into(),
+            env_vars: HashMap::from([("DISPLAY".to_string(), ":7".to_string())]),
+            ..request("env")
+        };
+
+        let (env, _) = run_to_exit(spawn(own_display).unwrap(), Duration::from_secs(10));
+
+        assert!(env.contains("DISPLAY=:7"));
+        assert!(!env.contains("DISPLAY=dummy"));
+
+        // Без пароля секрета в окружении нет
+        let (env, _) = run_to_exit(spawn(request("env")).unwrap(), Duration::from_secs(10));
+
+        assert!(!env.contains("CONSOLESWORK_ASKPASS_SECRET"));
+    }
+
+    /// R-PTY-13: пароль не виден в аргументах процессов (`ps`)
+    #[cfg(unix)]
+    #[test]
+    fn password_is_not_in_process_arguments() {
+        started();
+
+        let secret = format!("ARGV-SECRET-{}", uuid::Uuid::new_v4());
+
+        let id = spawn(SpawnRequest { ssh_password: secret.clone(), ..request("sleep 5") }).unwrap();
+
+        std::thread::sleep(Duration::from_millis(300));
+
+        let ps = std::process::Command::new("ps").args(["axww", "-o", "args="]).output().unwrap();
+
+        kill(id).unwrap();
+
+        let all_args = String::from_utf8_lossy(&ps.stdout);
+
+        assert!(all_args.contains("sleep 5"), "ps не увидел процесс консоли");
+        assert!(!all_args.contains(&secret));
+    }
+
+    /// R-PTY-13: ключ хранилища не попадает ни в аргументы, ни в окружение обёртки
+    #[cfg(unix)]
+    #[test]
+    fn vault_key_is_not_in_arguments_or_environment() {
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nVAULT-KEY-BODY\n-----END OPENSSH PRIVATE KEY-----\n";
+
+        started();
+
+        let cmd = vault_agent_command("ssh -i /k.pub host", Path::new("/run/x.key"), "PP-SECRET-42");
+
+        let argv: Vec<String> = cmd.get_argv().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+
+        let env: Vec<String> = cmd.iter_extra_env_as_str().map(|(k, v)| format!("{k}={v}")).collect();
+
+        assert!(!argv.join(" ").contains("VAULT-KEY-BODY") && !argv.join(" ").contains(key));
+        assert!(env.iter().all(|e| !e.contains("VAULT-KEY-BODY")));
+        assert!(env.contains(&format!("{VAULT_FIFO_ENV}=/run/x.key")));
+        // passphrase — в окружении обёртки (оттуда её берёт askpass), не в аргументах
+        assert!(!argv.join(" ").contains("PP-SECRET-42"));
+        assert!(env.contains(&format!("{VAULT_PASSPHRASE_ENV}=PP-SECRET-42")));
+    }
+
+    /// R-PTY-19: ключа нет — ошибка до запуска, канал не создаётся
+    #[cfg(unix)]
+    #[test]
+    fn unknown_vault_key_fails_before_launch() {
+        let _db = crate::db::testing::fresh_db();
+
+        started();
+
+        let run_dir = crate::db::app_dir().join(VAULT_FIFO_DIR);
+
+        let before = std::fs::read_dir(&run_dir).map(|d| d.count()).unwrap_or(0);
+
+        let err = spawn(SpawnRequest { ssh_key_id: "no-such-key".into(), ..request("true") }).err();
+
+        assert_eq!(err.as_deref(), Some("keyNotFound"));
+
+        assert_eq!(std::fs::read_dir(&run_dir).map(|d| d.count()).unwrap_or(0), before);
+    }
+
+    /// Канал ключа — 600, его папка — 700
+    #[cfg(unix)]
+    #[test]
+    fn vault_fifo_is_owner_only() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+        let dir = test_dir("fifo-mode").join("run");
+
+        let fifo = make_fifo(&dir).unwrap();
+
+        let meta = std::fs::metadata(&fifo).unwrap();
+
+        assert!(meta.file_type().is_fifo());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    // ── P1/P2: жизнь сессии, окружение, UTF-8 (docs/TESTING.md) ──
+
+    /// Ждать, пока в выводе сессии появится `needle`; вернуть вывод
+    fn wait_output(id: u32, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+
+        loop {
+            let output: String = EVENT_LOG
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|(i, _)| *i == id)
+                .filter_map(|(_, e)| e.clone())
+                .collect();
+
+            if output.contains(needle) || Instant::now() > deadline {
+                return output;
+            }
+
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// R-PTY-11
+    #[test]
+    fn env_defaults_give_utf8_locale_and_terminal_type() {
+        let defaults: HashMap<&str, String> = env_defaults(&HashMap::new()).into_iter().collect();
+
+        let system = std::env::var("LANG").unwrap_or_default();
+
+        let expected = if system.to_lowercase().contains("utf-8") || system.to_lowercase().contains("utf8") { system } else { "en_US.UTF-8".into() };
+
+        assert_eq!(defaults["LANG"], expected);
+        assert_eq!(defaults["TERM"], "xterm-256color");
+        assert!(defaults.contains_key("LC_CTYPE"));
+    }
+
+    /// R-PTY-15: ввод доходит до программы, размер окна меняется
+    #[cfg(unix)]
+    #[test]
+    fn write_and_resize_reach_the_program() {
+        started();
+
+        let id = spawn(request("sh")).unwrap();
+
+        resize(id, 100, 40).unwrap();
+
+        write(id, b"stty size; echo typed-$((40+2))\n").unwrap();
+
+        let output = wait_output(id, "typed-42");
+
+        assert!(output.contains("40 100"), "{output:?}");
+        assert!(output.contains("typed-42"));
+
+        write(id, b"exit\n").unwrap();
+
+        assert!(run_to_exit(id, Duration::from_secs(10)).1);
+    }
+
+    /// R-PTY-16: закрытие вкладки завершает и забирает процесс, даже если он не читает
+    /// ввод (`tail -f`, `htop`): EOF при закрытии writer ему ничего не говорит
+    #[cfg(unix)]
+    #[test]
+    fn kill_ends_and_reaps_the_process() {
+        started();
+
+        // Программа вместо шелла; шелл, ждущий программу на переднем плане
+        for command in ["sh -c 'echo pid=$$; exec sleep 30'", "sh -c 'echo pid=$$; sleep 30; echo after'"] {
+            let id = spawn(request(command)).unwrap();
+
+            let output = wait_output(id, "pid=");
+
+            let pid: String = output.split("pid=").nth(1).unwrap().chars().take_while(char::is_ascii_digit).collect();
+
+            kill(id).unwrap();
+
+            assert!(run_to_exit(id, Duration::from_secs(5)).1, "{command}: нет события о выходе");
+
+            // Забранный процесс исчезает из таблицы; зомби остался бы со статусом Z
+            std::thread::sleep(Duration::from_millis(200));
+
+            let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+
+            assert_eq!(String::from_utf8_lossy(&ps.stdout).trim(), "", "{command}: процесс {pid} жив или не забран");
+
+            assert!(kill(id).is_err());
+            assert!(write(id, b"x").is_err());
+            assert!(resize(id, 80, 24).is_err());
+        }
+    }
+
+    /// R-PTY-17: папка и переменные консоли; её LANG важнее умолчания
+    #[cfg(unix)]
+    #[test]
+    fn cwd_and_console_env_reach_the_process() {
+        started();
+
+        let dir = crate::db::testing::temp_dir("pty-cwd").canonicalize().unwrap();
+
+        let req = SpawnRequest {
+            cwd: dir.to_string_lossy().into_owned(),
+            env_vars: HashMap::from([("FOO".to_string(), "bar baz".to_string()), ("LANG".to_string(), "C.UTF-8".to_string())]),
+            ..request("sh -c 'pwd -P; echo \"foo=$FOO\"; echo \"lang=$LANG\"'")
+        };
+
+        let (output, _) = run_to_exit(spawn(req).unwrap(), Duration::from_secs(10));
+
+        assert!(output.contains(&dir.to_string_lossy().into_owned()), "{output:?}");
+        assert!(output.contains("foo=bar baz"));
+        assert!(output.contains("lang=C.UTF-8"));
+    }
+
+    /// R-PTY-18
+    #[cfg(unix)]
+    #[test]
+    fn instant_exit_leaves_no_session() {
+        started();
+
+        let id = spawn(request("true")).unwrap();
+
+        assert!(run_to_exit(id, Duration::from_secs(10)).1);
+
+        assert!(write(id, b"x").is_err());
+    }
+
+    /// R-PTY-20
+    #[test]
+    fn default_shell_per_os() {
+        let shell = default_shell();
+
+        match std::env::consts::OS {
+            "macos" => assert_eq!(shell, "/bin/zsh"),
+            "windows" => assert_eq!(shell, "powershell.exe"),
+            _ => assert_eq!(shell, std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into())),
+        }
+    }
+
+    /// R-PTY-21: текст, порезанный на куски в любом месте, собирается без «вопросиков»
+    #[test]
+    fn utf8_survives_any_chunk_boundary() {
+        let text = "привет 🚀 мир ✓ 中文 a";
+
+        let bytes = text.as_bytes();
+
+        for cut1 in 1..bytes.len() {
+            for cut2 in cut1..bytes.len() {
+                let mut pending = Vec::new();
+                let mut out = String::new();
+
+                for chunk in [&bytes[..cut1], &bytes[cut1..cut2], &bytes[cut2..]] {
+                    pending.extend_from_slice(chunk);
+
+                    out.push_str(&drain_utf8(&mut pending));
+                }
+
+                assert_eq!(out, text, "разрез {cut1}/{cut2}");
+            }
+        }
     }
 }

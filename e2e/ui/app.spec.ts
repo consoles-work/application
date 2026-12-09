@@ -1,0 +1,175 @@
+// Сквозные сценарии интерфейса (docs/TESTING.md, раздел 6.1, E2E-UI-01…08)
+import { readFileSync } from "node:fs";
+import { backendCalls, expect, openApp, seedTree, sshConsole, test, treeRow } from "./fixtures";
+
+test("E2E-UI-01: пустое приложение → воркспейс → проект → локальная консоль → терминал", async ({ page }) => {
+  await openApp(page);
+
+  await page.getByTitle("Создать Workspace").click();
+  await page.getByPlaceholder("Название...").fill("Клиенты");
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
+
+  await treeRow(page, "Клиенты").click({ button: "right" });
+  await page.getByText("Добавить проект").click();
+  await page.getByPlaceholder("Название проекта...").fill("Сайт");
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
+
+  await treeRow(page, "Сайт").click({ button: "right" });
+  await page.getByText("Добавить консоль").click();
+  await page.getByPlaceholder("Название (dev-server, prod-web...)").fill("локальная");
+  await page.getByRole("tab", { name: "💻 Local" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
+
+  await treeRow(page, "локальная").click();
+
+  // Терминал поднялся: ввод уходит в PTY и возвращается эхом
+  await page.locator(".xterm").first().click();
+  await page.keyboard.type("echo e2e-ok");
+
+  await expect(page.locator(".xterm-rows").first()).toContainText("echo e2e-ok");
+
+  const spawn = (await backendCalls(page, "spawn_pty")).at(-1)!;
+
+  // Шелл консоли — из проекта (по умолчанию zsh), папка — домашняя
+  expect(spawn.request).toMatchObject({ shell: "zsh", cwd: "" });
+});
+
+test("E2E-UI-02: SSH-консоль с паролем — ssh-команда и пароль уходят бэкенду, пароля нет в команде", async ({ page }) => {
+  await openApp(page, { workspaces: seedTree(sshConsole("c1", "prod", { sshPassword: "s3cret", sshPort: 2222 })) });
+
+  await treeRow(page, "prod").click();
+
+  // В dev-режиме React (StrictMode) монтирует терминал дважды: первая сессия сразу убивается
+  await expect.poll(async () => (await backendCalls(page, "spawn_pty")).length).toBeGreaterThan(0);
+
+  const { request } = (await backendCalls(page, "spawn_pty")).at(-1) as { request: { shell: string; sshPassword: string } };
+
+  expect(request.shell).toBe("ssh -o StrictHostKeyChecking=accept-new -p 2222 -- deploy@example.com");
+  expect(request.sshPassword).toBe("s3cret");
+});
+
+test("E2E-UI-03: быстрая команда с ?? — окно ввода, команда в терминал, значение запомнено", async ({ page }) => {
+  const quick = [{ id: "q1", label: "checkout", command: "git checkout ??" }];
+
+  await openApp(page, { workspaces: seedTree(sshConsole("c1", "repo", { quickCommands: quick })) });
+
+  await treeRow(page, "repo").click();
+
+  await page.getByRole("button", { name: /checkout/ }).click();
+  await page.getByRole("textbox", { name: /Параметр 1/ }).fill("main");
+  await page.keyboard.press("Enter");
+
+  await expect(page.locator(".xterm-rows").first()).toContainText("git checkout main");
+
+  await expect.poll(async () => (await backendCalls(page, "write_to_pty")).map((c) => c.data)).toContain("git checkout main\r");
+
+  // Второй запуск — значение уже стоит
+  await page.getByRole("button", { name: /checkout/ }).click();
+
+  await expect(page.getByRole("textbox", { name: /Параметр 1/ })).toHaveValue("main");
+});
+
+test("E2E-UI-04: консоль перетаскивается в другой проект и остаётся там после перезапуска", async ({ page }) => {
+  await openApp(page, { workspaces: seedTree(sshConsole("c1", "web")) });
+
+  const from = await treeRow(page, "web").boundingBox();
+  const to = await treeRow(page, "Api").boundingBox();
+
+  await page.mouse.move(from!.x + 20, from!.y + from!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to!.x + 20, to!.y + to!.height / 2, { steps: 8 });
+  await page.mouse.up();
+
+  await expect(page.getByText("Консоль «web» перемещена в «Api»")).toBeVisible();
+
+  await page.reload();
+
+  const rows = await page.locator("[data-nodeid]").allTextContents();
+
+  expect(rows.findIndex((r) => r.includes("web"))).toBeGreaterThan(rows.findIndex((r) => r.includes("Api")));
+});
+
+test("E2E-UI-05: страница wiki переживает перезапуск и находится поиском", async ({ page }) => {
+  await openApp(page);
+
+  await page.getByTitle("Новая страница").click();
+  await page.getByPlaceholder("Заголовок страницы...").fill("Деплой nginx");
+
+  // Автосохранение — через секунду после правки
+  await expect.poll(() => backendCalls(page, "save_wiki_page"), { timeout: 5000 }).not.toHaveLength(1);
+
+  await page.reload();
+
+  await expect(page.getByPlaceholder("Заголовок страницы...")).toHaveValue("Деплой nginx");
+
+  await page.getByTitle("Поиск по wiki").click();
+  await page.getByPlaceholder("Поиск по wiki...").fill("nginx");
+
+  await expect(page.getByText("Деплой nginx").last()).toBeVisible();
+});
+
+test("E2E-UI-06: экспорт и импорт «Объединить» — копия воркспейса с суффиксом", async ({ page }) => {
+  await openApp(page, { workspaces: seedTree(sshConsole("c1", "web")) });
+
+  await page.getByTitle("Экспортировать (.dchub)").click();
+  await page.getByRole("button", { name: "↑ Экспортировать" }).click();
+
+  await expect(page.getByText("Экспорт успешно сохранён")).toBeVisible();
+
+  await page.getByTitle("Импортировать (.dchub)").click();
+  await page.getByRole("button", { name: /Выбрать файл/ }).click();
+  await page.getByRole("button", { name: "↓ Импортировать" }).click();
+
+  await expect(treeRow(page, "Work (import)")).toBeVisible();
+});
+
+test("E2E-UI-07: пароль на вход — включить, перезапустить, неверный и верный", async ({ page }) => {
+  await openApp(page, { workspaces: seedTree(sshConsole("c1", "web")) });
+
+  await page.getByTitle("Настройки (Cmd+,)").click();
+  await page.getByRole("button", { name: "Безопасность" }).click();
+
+  const fields = page.locator('input[type="password"]');
+
+  await fields.nth(0).fill("p@ss");
+  await fields.nth(1).fill("p@ss");
+  await page.getByRole("button", { name: /Включить пароль/ }).click();
+
+  await expect(page.getByText("Пароль при входе включён")).toBeVisible();
+
+  await page.reload();
+
+  await expect(page.locator("[data-nodeid]")).toHaveCount(0);
+
+  await page.getByPlaceholder("Пароль").fill("wrong");
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByText("Неверный пароль")).toBeVisible();
+
+  await page.getByPlaceholder("Пароль").fill("p@ss");
+  await page.keyboard.press("Enter");
+
+  await expect(treeRow(page, "web")).toBeVisible();
+});
+
+const LOCALE_SECTIONS = Object.keys(JSON.parse(readFileSync(new URL("../../src/locales/ru.json", import.meta.url), "utf-8")));
+
+for (const lang of ["ru", "en", "zh", "fr", "kk"]) {
+  test(`E2E-UI-08: язык ${lang} — на главном экране и в настройках нет непереведённых ключей`, async ({ page }) => {
+    await openApp(page, { workspaces: seedTree(sshConsole("c1", "web")), settings: { "ui.language": lang } });
+
+    await expect(treeRow(page, "web")).toBeVisible();
+
+    await page.getByTitle(/Cmd\+,/).click();
+
+    for (const tab of await page.locator(".border-b-2").all()) {
+      await tab.click();
+
+      const text = await page.locator("body").innerText();
+
+      const raw = LOCALE_SECTIONS.flatMap((section) => text.match(new RegExp(`\\b${section}\\.[a-zA-Z][\\w.]*`, "g")) ?? []);
+
+      expect(raw, `${lang}: ${raw.join(", ")}`).toEqual([]);
+    }
+  });
+}

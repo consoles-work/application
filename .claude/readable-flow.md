@@ -10,9 +10,10 @@
 ## Соглашения проекта
 
 - Стек: Tauri, бэкенд на Rust (`src-tauri/src/*.rs`), фронт на React + TS (`src/lib`,
-  `src/stores`, `src/components`). Тестового раннера для TS нет — чистые функции `src/lib`
-  проверяются сценарием в приложении; в Rust — `#[cfg(test)] mod tests` (`security.rs`,
-  `ssh_keys.rs`).
+  `src/stores`, `src/components`). Тесты TS — Vitest: `src/**/*.test.ts(x)` рядом с модулем,
+  общее — `src/test/`; в Rust — `#[cfg(test)] mod tests` в модуле, общая тестовая база и
+  фабрики — `db::testing`. Нетривиальная чистая функция фронта тоже получает тест.
+  Список тестов и приоритеты — `docs/TESTING.md`.
 - План и статус — `docs/PLAN.md` и `docs/STATUS.md` (`docs/RULES.md`, п. 1): перед
   рефакторингом — строка в план, после — отметка в статусе. `CHANGELOG.md` — только если
   изменилось поведение, видимое пользователю.
@@ -21,7 +22,8 @@
 
 ## Проверка после работы
 
-- `cd src-tauri && cargo check && cargo test`;
+- `cd src-tauri && cargo check && cargo test` (или `npm run test:rust`);
+- `npm test` — тесты фронта и проверка их типов;
 - `npx tsc --noEmit`;
 - метрики «после» по тем же файлам (команды — в базе);
 - правка задела интерфейс — пройти сценарий в `npm run tauri dev` или попросить владельца.

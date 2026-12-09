@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [
+      "node",
+      "vitest/importMeta"
+    ]
+  },
+  "include": [
+    "src",
+    "e2e"
+  ],
+  "exclude": []
+}

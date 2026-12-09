@@ -90,4 +90,90 @@ mod tests {
         assert!(Argon2::default().verify_password(b"wrong", &parsed).is_err());
         assert_ne!(h, hash("s3cret").unwrap());
     }
+
+    // ── P0: пароль на вход через базу (docs/TESTING.md, R-SEC-*) ──
+
+    use crate::db::testing;
+
+    /// R-SEC-02
+    #[test]
+    fn without_password_nothing_verifies() {
+        let _db = testing::fresh_db();
+
+        assert!(!is_set());
+        assert!(!verify("").unwrap());
+        assert!(!verify("anything").unwrap());
+    }
+
+    /// R-SEC-03: в базе — Argon2id-хеш, не пароль
+    #[test]
+    fn set_password_stores_only_hash() {
+        let _db = testing::fresh_db();
+
+        set_password(None, "correct horse").unwrap();
+
+        assert!(is_set());
+        assert!(verify("correct horse").unwrap());
+        assert!(!verify("correct hors").unwrap());
+
+        let stored = stored_hash();
+
+        assert!(stored.starts_with("$argon2id$"));
+        assert!(!stored.contains("correct horse"));
+    }
+
+    /// R-SEC-04
+    #[test]
+    fn changing_password_requires_current_one() {
+        let _db = testing::fresh_db();
+
+        set_password(None, "old").unwrap();
+
+        assert!(set_password(None, "new").is_err());
+        assert!(set_password(Some("wrong".into()), "new").is_err());
+        assert!(set_password(Some(String::new()), "new").is_err());
+        assert!(verify("old").unwrap());
+
+        set_password(Some("old".into()), "new").unwrap();
+
+        assert!(verify("new").unwrap());
+        assert!(!verify("old").unwrap());
+    }
+
+    /// R-SEC-05
+    #[test]
+    fn empty_new_password_removes_it() {
+        let _db = testing::fresh_db();
+
+        set_password(None, "pw").unwrap();
+        set_password(Some("pw".into()), "").unwrap();
+
+        assert!(!is_set());
+        assert!(!verify("pw").unwrap());
+    }
+
+    /// R-SEC-06: испорченный хеш — ошибка, а не «пароль подошёл»
+    #[test]
+    fn broken_hash_is_an_error() {
+        let _db = testing::fresh_db();
+
+        db::set_setting_value(KEY, "not-a-phc-string").unwrap();
+
+        assert!(verify("anything").is_err());
+        assert!(set_password(Some("anything".into()), "new").is_err());
+    }
+
+    /// R-SEC-07: фронт не может подменить хеш через общие настройки
+    #[test]
+    fn frontend_cannot_write_security_settings() {
+        let _db = testing::fresh_db();
+
+        let attempt = crate::commands::set_setting(KEY.into(), "$argon2id$v=19$forged".into());
+
+        assert!(attempt.is_err());
+        assert!(!is_set());
+
+        assert!(crate::commands::set_setting("security.anything".into(), "x".into()).is_err());
+        assert!(crate::commands::set_setting("ui.theme".into(), "x".into()).is_ok());
+    }
 }

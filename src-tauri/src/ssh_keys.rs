@@ -569,10 +569,17 @@ fn randomart(fp: &[u8], key_type: &str, bits: u32) -> String {
 
 /// Шаг 1 scan: статус агента и отпечатки загруженных ключей
 fn agent_fingerprints() -> (String, HashSet<String>) {
-    let out = std::process::Command::new("ssh-add")
-        .args(["-l", "-E", "sha256"])
-        .stdin(std::process::Stdio::null())
-        .output();
+    let mut cmd = std::process::Command::new("ssh-add");
+
+    cmd.args(["-l", "-E", "sha256"]).stdin(std::process::Stdio::null());
+
+    // Тест «агента нет» — без агента только для этого вызова, общее окружение не трогаем
+    #[cfg(test)]
+    if tests::NO_AGENT.with(|n| n.get()) {
+        cmd.env_remove("SSH_AUTH_SOCK");
+    }
+
+    let out = cmd.output();
 
     // Код выхода ssh-add -l: 0 — есть ключи, 1 — агент есть, ключей нет, 2 — агента нет
     match out {
@@ -872,6 +879,12 @@ pub(crate) fn read_small(p: &Path) -> Option<String> {
 }
 
 fn home_dir() -> PathBuf {
+    // Тесты подставляют свою домашнюю папку — настоящий ~/.ssh они не трогают
+    #[cfg(test)]
+    if let Some(home) = tests::HOME.with(|h| h.borrow().clone()) {
+        return home;
+    }
+
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -970,6 +983,34 @@ fn b64_value(c: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    thread_local! {
+        /// Домашняя папка для home_dir() в этом потоке теста
+        pub(super) static HOME: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+
+        /// ssh-add этого потока теста запускается без агента
+        pub(super) static NO_AGENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Пустая домашняя папка теста с ~/.ssh; действует до конца потока теста
+    #[cfg(unix)]
+    fn fake_home(name: &str) -> PathBuf {
+        let home = crate::db::testing::temp_dir(&format!("home-{name}"));
+
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+
+        HOME.with(|h| *h.borrow_mut() = Some(home.clone()));
+
+        home
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
 
     #[test]
     fn randomart_layout_matches_openssh() {
@@ -1069,5 +1110,269 @@ mod tests {
         assert_eq!(bits_of(&[0x00, 0x01, 0x00]), 9);
         assert_eq!(b64_encode(b"ab"), "YWI=");
         assert_eq!(b64_decode("YWI="), b"ab");
+    }
+
+    // ── P0: права и создание ключей (docs/TESTING.md, R-SK-15, R-SK-16) ──
+
+    /// R-SK-15: права меняются только у приватного ключа и самой ~/.ssh
+    #[cfg(unix)]
+    #[test]
+    fn fix_permissions_touches_only_private_keys() {
+        let home = fake_home("perms");
+
+        let key = home.join(".ssh/id_test");
+        let other = home.join("notes.txt");
+
+        std::fs::write(&key, crate::db::testing::key_pair("k", "").0).unwrap();
+        std::fs::write(&other, "just text").unwrap();
+
+        set_mode(&key, 0o644).unwrap();
+        set_mode(&other, 0o644).unwrap();
+        set_mode(&home.join(".ssh"), 0o755).unwrap();
+
+        fix_permissions("~/.ssh/id_test.pub").unwrap();
+
+        assert_eq!(mode(&key), 0o600);
+
+        assert!(fix_permissions(other.to_str().unwrap()).is_err());
+        assert_eq!(mode(&other), 0o644);
+
+        assert!(fix_permissions("~/.ssh/missing").is_err());
+
+        fix_permissions("~/.ssh").unwrap();
+
+        assert_eq!(mode(&home.join(".ssh")), 0o700);
+    }
+
+    /// R-SK-16: имя без пути, чужие файлы не затираются, права 600/644, passphrase работает
+    #[cfg(unix)]
+    #[test]
+    fn generate_key_safely() {
+        let home = fake_home("generate");
+
+        for bad in ["", "../escape", "a/b", ".hidden", "id.pub", &"x".repeat(65)] {
+            assert!(generate(bad, "", "").is_err(), "имя {bad:?} принято");
+        }
+
+        assert!(!home.join("escape").exists());
+
+        std::fs::write(home.join(".ssh/taken"), "keep").unwrap();
+
+        assert!(generate("taken", "", "").is_err());
+        assert_eq!(std::fs::read_to_string(home.join(".ssh/taken")).unwrap(), "keep");
+
+        let created = generate("id_new", "me@host", "phrase").unwrap();
+
+        let private = home.join(".ssh/id_new");
+
+        assert_eq!(mode(&private), 0o600);
+        assert_eq!(mode(&home.join(".ssh/id_new.pub")), 0o644);
+        assert_eq!((created.key_type.as_str(), created.encrypted), ("ED25519", Some(true)));
+
+        let key = ssh_key::PrivateKey::read_openssh_file(&private).unwrap();
+
+        assert!(key.decrypt("wrong").is_err());
+        assert!(key.decrypt("phrase").is_ok());
+    }
+
+    // ── P1/P2: отпечатки, форматы, ~/.ssh/config, скан (docs/TESTING.md) ──
+
+    /// R-SK-08: отпечаток и randomart — как у `ssh-keygen -lv` (сам ssh-keygen нужен только для сверки)
+    #[cfg(unix)]
+    #[test]
+    fn fingerprint_and_randomart_match_ssh_keygen() {
+        let dir = crate::db::testing::temp_dir("keygen-compare");
+
+        for (name, args) in [("ed", vec!["-t", "ed25519"]), ("rsa", vec!["-t", "rsa", "-b", "2048"]), ("ec", vec!["-t", "ecdsa", "-b", "384"])] {
+            let path = dir.join(name);
+
+            let made = std::process::Command::new("ssh-keygen").args(["-q", "-N", "", "-C", "cmp", "-f"]).arg(&path).args(&args).status();
+
+            // ssh-keygen в системе нет — сверять не с чем
+            let Ok(status) = made else { return };
+
+            assert!(status.success());
+
+            let reference = std::process::Command::new("ssh-keygen").args(["-lv", "-E", "sha256", "-f"]).arg(&path).output().unwrap();
+
+            let reference = String::from_utf8_lossy(&reference.stdout).into_owned();
+
+            let ours = inspect_path(&path, &HashSet::new());
+
+            assert!(reference.contains(&ours.fingerprint), "{name}: {} не в {reference}", ours.fingerprint);
+            assert!(reference.contains(ours.randomart.trim_end()), "{name}:\n{}\nvs\n{reference}", ours.randomart);
+            assert_eq!(ours.encrypted, Some(false));
+        }
+    }
+
+    /// R-SK-09
+    #[test]
+    fn private_key_formats() {
+        let (plain, _) = crate::db::testing::key_pair("k", "");
+        let (locked, _) = crate::db::testing::key_pair("k", "pp");
+
+        assert_eq!(private_info(&plain), Some(("openssh", Some(false))));
+        assert_eq!(private_info(&locked), Some(("openssh", Some(true))));
+        assert_eq!(private_info(&format!("\n\n{plain}")), Some(("openssh", Some(false))));
+        assert_eq!(private_info("-----BEGIN EC PRIVATE KEY-----\nMHc"), Some(("pem", Some(false))));
+        assert_eq!(private_info("-----BEGIN DSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"), Some(("pem", Some(true))));
+        assert_eq!(private_info("PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: aes256-cbc\n"), Some(("unknown", Some(true))));
+        assert_eq!(private_info("PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\n"), Some(("unknown", Some(false))));
+        assert_eq!(private_info("hello"), None);
+        assert_eq!(private_info(""), None);
+    }
+
+    /// R-SK-10
+    #[test]
+    fn public_key_lines() {
+        let (_, public) = crate::db::testing::key_pair("me@host and more", "");
+
+        let (line, blob, comment) = parse_public(&format!("# note\n\n{public}\n")).unwrap();
+
+        assert_eq!((line.as_str(), comment.as_str()), (public.as_str(), "me@host and more"));
+        assert_eq!(type_and_bits(&blob), ("ED25519".to_string(), 256));
+
+        let bare: String = public.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+
+        assert_eq!(parse_public(&bare).unwrap().2, "");
+
+        // Строки authorized_keys с опциями — не формат .pub; битый base64 и мусор — None
+        assert!(parse_public(&format!("from=\"10.0.0.1\" {public}")).is_none());
+        assert!(parse_public("ssh-ed25519 !!!notbase64").is_none());
+        assert!(parse_public("ssh-ed25519 AAAA").is_none());
+        assert!(parse_public("").is_none());
+    }
+
+    /// R-SK-11
+    #[test]
+    fn config_line_splitting() {
+        let split = |l: &str| split_directive(l).map(|(k, a)| format!("{k}:{}", a.join("|")));
+
+        assert_eq!(split("Host a b\tc").as_deref(), Some("host:a|b|c"));
+        assert_eq!(split("Port=2222").as_deref(), Some("port:2222"));
+        assert_eq!(split("User = deploy").as_deref(), Some("user:deploy"));
+        assert_eq!(split("  IdentityFile \"/my keys/id\" ").as_deref(), Some("identityfile:/my keys/id"));
+        assert_eq!(split("\tForwardAgent yes").as_deref(), Some("forwardagent:yes"));
+        assert_eq!(split("   "), None);
+        assert_eq!(split("  # Host x"), None);
+        assert_eq!(split("Lonely"), None);
+    }
+
+    /// R-SK-12: Include — относительный от ~/.ssh, glob, цикл не зацикливает
+    #[cfg(unix)]
+    #[test]
+    fn config_include_relative_glob_and_cycle() {
+        let home = fake_home("include");
+
+        let ssh = home.join(".ssh");
+
+        std::fs::create_dir_all(ssh.join("config.d")).unwrap();
+
+        std::fs::write(ssh.join("config"), "User global\nInclude config.d/*.conf\nHost main\n  Include ~/.ssh/config\n").unwrap();
+        std::fs::write(ssh.join("config.d/b.conf"), "Host b\n  HostName b.example\n").unwrap();
+        std::fs::write(ssh.join("config.d/a.conf"), "Host a\n  Include ../config.d/a.conf\n").unwrap();
+        std::fs::write(ssh.join("config.d/skip.txt"), "Host skipped\n").unwrap();
+
+        let mut hosts = Vec::new();
+
+        parse_config_file(&ssh.join("config"), 0, &mut HashSet::new(), &mut hosts);
+
+        let names: Vec<String> = hosts.iter().map(|h| h.patterns.join(" ")).collect();
+
+        assert_eq!(names, ["*", "a", "b", "main"]);
+        assert!(hosts[0].is_global);
+        assert_eq!(hosts[0].user, "global");
+        assert_eq!(hosts[2].host_name, "b.example");
+        assert_eq!(hosts[2].file, "~/.ssh/config.d/b.conf");
+    }
+
+    /// R-SK-13
+    #[test]
+    fn wildcard_patterns() {
+        for (pat, s, ok) in [
+            ("*", "", true),
+            ("*.example.com", "api.example.com", true),
+            ("*.example.com", "example.com", false),
+            ("db?", "db1", true),
+            ("db?", "db10", false),
+            ("a*b*c", "aXXbYYc", true),
+            ("a*b*c", "aXXbYY", false),
+            ("ключ*", "ключ_1", true),
+        ] {
+            assert_eq!(wildcard(pat, s), ok, "{pat} ~ {s}");
+        }
+    }
+
+    /// R-SK-14: что считается ключом в ~/.ssh
+    #[cfg(unix)]
+    #[test]
+    fn scan_finds_keys_and_skips_the_rest() {
+        let home = fake_home("scan");
+
+        let ssh = home.join(".ssh");
+
+        let (private, public) = crate::db::testing::key_pair("k", "");
+
+        std::fs::write(ssh.join("id_ed25519"), &private).unwrap();
+        std::fs::write(ssh.join("id_ed25519.pub"), &public).unwrap();
+        std::fs::write(ssh.join("only_pub.pub"), &public).unwrap();
+        std::fs::write(ssh.join("known_hosts"), "github.com ssh-ed25519 AAAA").unwrap();
+        std::fs::write(ssh.join("authorized_keys"), &public).unwrap();
+        std::fs::write(ssh.join("config"), "Host x\n  IdentityFile ~/elsewhere/key\n").unwrap();
+        std::fs::write(ssh.join("notes.txt"), "hello").unwrap();
+        std::fs::write(ssh.join("huge"), format!("{private}{}", "A".repeat(70 * 1024))).unwrap();
+
+        std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+        std::fs::write(home.join("elsewhere/key"), &private).unwrap();
+
+        set_mode(&ssh, 0o700).unwrap();
+
+        let report = scan(&["~/console_key".to_string(), "  ".to_string()]);
+
+        let names: Vec<&str> = report.keys.iter().map(|k| k.name.as_str()).collect();
+
+        assert_eq!(names, ["id_ed25519", "only_pub", "console_key", "key"]);
+
+        let by_name = |n: &str| report.keys.iter().find(|k| k.name == n).unwrap();
+
+        assert!(by_name("id_ed25519").private_exists && by_name("id_ed25519").in_ssh_dir);
+        assert!(!by_name("only_pub").private_exists && by_name("only_pub").public_exists);
+        assert!(!by_name("console_key").private_exists && !by_name("console_key").public_exists);
+        assert!(!by_name("key").in_ssh_dir);
+
+        assert_eq!(report.default_identities, [ssh.join("id_ed25519").to_string_lossy()]);
+        assert_eq!((report.ssh_dir.as_str(), report.ssh_dir_mode), ("~/.ssh", Some(0o700)));
+        assert!(report.config_exists);
+    }
+
+    /// R-SK-17: `$HOME` в пути не раскрывается (ssh сам раскрывает `${HOME}` только в своём конфиге)
+    #[cfg(unix)]
+    #[test]
+    fn expand_paths() {
+        let home = fake_home("expand");
+
+        assert_eq!(expand_path("~"), home);
+        assert_eq!(expand_path(" ~/.ssh/id "), home.join(".ssh/id"));
+        assert_eq!(expand_path("%d/k"), home.join("k"));
+        assert_eq!(expand_path("/abs/k"), PathBuf::from("/abs/k"));
+        assert_eq!(expand_path(".ssh/k"), home.join(".ssh/k"));
+        assert_eq!(expand_path("$HOME/k"), home.join("$HOME/k"));
+        assert_eq!(display_path(&home.join(".ssh/id")), "~/.ssh/id");
+        assert_eq!(private_of(Path::new("/k/id.pub")), PathBuf::from("/k/id"));
+    }
+
+    /// R-SK-18: агента нет — скан работает, список агента пуст
+    #[cfg(unix)]
+    #[test]
+    fn scan_without_agent() {
+        fake_home("no-agent");
+
+        NO_AGENT.with(|n| n.set(true));
+
+        let report = scan(&[]);
+
+        // ssh-add нет вовсе — тоже «недоступен»
+        assert_eq!(report.agent_status, "unavailable");
+        assert!(report.agent_fingerprints.is_empty());
     }
 }

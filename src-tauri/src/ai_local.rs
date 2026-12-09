@@ -83,6 +83,15 @@ struct ErrorPayload {
     message: String,
 }
 
+/// Шаги 4–5: что ответ сообщает наружу — в приложении это события фронту
+enum AiEvent {
+    Chunk(ChunkPayload),
+    Done(DonePayload),
+    Error(ErrorPayload),
+}
+
+type Emit = Arc<dyn Fn(AiEvent) + Send + Sync>;
+
 /// Шаг 4: что значит строка вывода `--output-format stream-json`
 #[derive(Debug, PartialEq)]
 enum StreamLine {
@@ -99,50 +108,14 @@ pub fn run(app: AppHandle, req: RunRequest) -> Result<(), String> {
     // 1. Бинарь.
     let bin = resolve_bin(None)?;
 
-    // 2. Запуск.
-    let model = if req.model.trim().is_empty() { DEFAULT_MODEL } else { req.model.as_str() };
-
-    let mut cmd = Command::new(&bin);
-
-    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
-        .arg("--strict-mcp-config") // без --mcp-config: внешние MCP-серверы не подключаются
-        .args(["--tools", ""]) // без инструментов — ответ строго по тексту
-        .args(["--model", model]);
-
-    if !req.system.trim().is_empty() {
-        cmd.args(["--append-system-prompt", &req.system]);
-    }
-
-    cmd.current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|e| format!("Не удалось запустить claude: {e}"))?;
-
-    // drop закрывает stdin — по EOF CLI начинает работу. Не записалось — CLI
-    // ответит на пустой промпт или упадёт, это придёт событием ошибки.
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(req.prompt.as_bytes());
-    }
-
-    // 3. Регистрация для отмены и сбор stderr.
-    let stdout = child.stdout.take().ok_or("нет stdout у claude")?;
-    let stderr = child.stderr.take();
-
-    if let Ok(mut running) = registry().lock() {
-        running.insert(req.session_id.clone(), child);
-    }
-
-    let stderr_text = Arc::new(Mutex::new(String::new()));
-
-    if let Some(stderr) = stderr {
-        let stderr_text = stderr_text.clone();
-
-        std::thread::spawn(move || collect_lines(stderr, &stderr_text));
-    }
-
-    // 4–5. Стриминг и итог — в фоне.
-    std::thread::spawn(move || stream_answer(&app, &req.session_id, stdout, &stderr_text));
-
-    Ok(())
+    // 2–5. Запуск и ответ — событиями фронту. Окна уже нет — показывать некому.
+    start(&bin, req, Arc::new(move |event| {
+        let _ = match event {
+            AiEvent::Chunk(p) => app.emit("ai://chunk", p),
+            AiEvent::Done(p) => app.emit("ai://done", p),
+            AiEvent::Error(p) => app.emit("ai://error", p),
+        };
+    }))
 }
 
 pub fn cancel(session_id: &str) -> Result<(), String> {
@@ -209,8 +182,56 @@ fn resolve_bin(explicit: Option<String>) -> Result<String, String> {
         .ok_or_else(|| "Не найден бинарь claude. Укажите путь в «Настройки → Агенты».".to_string())
 }
 
+/// Шаги 2–5 run: CLI по пути `bin`, события ответа — в `emit`
+fn start(bin: &str, req: RunRequest, emit: Emit) -> Result<(), String> {
+    // 2. Запуск.
+    let model = if req.model.trim().is_empty() { DEFAULT_MODEL } else { req.model.as_str() };
+
+    let mut cmd = Command::new(bin);
+
+    cmd.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+        .arg("--strict-mcp-config") // без --mcp-config: внешние MCP-серверы не подключаются
+        .args(["--tools", ""]) // без инструментов — ответ строго по тексту
+        .args(["--model", model]);
+
+    if !req.system.trim().is_empty() {
+        cmd.args(["--append-system-prompt", &req.system]);
+    }
+
+    cmd.current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Не удалось запустить claude: {e}"))?;
+
+    // drop закрывает stdin — по EOF CLI начинает работу. Не записалось — CLI
+    // ответит на пустой промпт или упадёт, это придёт событием ошибки.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(req.prompt.as_bytes());
+    }
+
+    // 3. Регистрация для отмены и сбор stderr.
+    let stdout = child.stdout.take().ok_or("нет stdout у claude")?;
+    let stderr = child.stderr.take();
+
+    if let Ok(mut running) = registry().lock() {
+        running.insert(req.session_id.clone(), child);
+    }
+
+    let stderr_text = Arc::new(Mutex::new(String::new()));
+
+    if let Some(stderr) = stderr {
+        let stderr_text = stderr_text.clone();
+
+        std::thread::spawn(move || collect_lines(stderr, &stderr_text));
+    }
+
+    // 4–5. Стриминг и итог — в фоне.
+    std::thread::spawn(move || stream_answer(&*emit, &req.session_id, stdout, &stderr_text));
+
+    Ok(())
+}
+
 /// Шаги 4–5: читать ответ до конца процесса, отдать фронту итог
-fn stream_answer(app: &AppHandle, session_id: &str, stdout: ChildStdout, stderr_text: &Mutex<String>) {
+fn stream_answer(emit: &dyn Fn(AiEvent), session_id: &str, stdout: ChildStdout, stderr_text: &Mutex<String>) {
     // 4. Поток JSON.
     let mut streamed = String::new();
     let mut final_text: Option<String> = None;
@@ -221,7 +242,7 @@ fn stream_answer(app: &AppHandle, session_id: &str, stdout: ChildStdout, stderr_
             StreamLine::TextDelta(text) => {
                 streamed.push_str(&text);
 
-                let _ = app.emit("ai://chunk", ChunkPayload { session_id: session_id.to_string(), text });
+                emit(AiEvent::Chunk(ChunkPayload { session_id: session_id.to_string(), text }));
             }
             StreamLine::Result { text, is_error: err } => {
                 is_error = err;
@@ -244,14 +265,14 @@ fn stream_answer(app: &AppHandle, session_id: &str, stdout: ChildStdout, stderr_
 
         let message = if stderr.trim().is_empty() { "claude вернул ошибку".to_string() } else { stderr };
 
-        let _ = app.emit("ai://error", ErrorPayload { session_id: session_id.to_string(), message });
+        emit(AiEvent::Error(ErrorPayload { session_id: session_id.to_string(), message }));
 
         return;
     }
 
     let ok = finished_ok && !is_error;
 
-    let _ = app.emit("ai://done", DonePayload { session_id: session_id.to_string(), content, ok });
+    emit(AiEvent::Done(DonePayload { session_id: session_id.to_string(), content, ok }));
 }
 
 /// Шаг 4: строка stream-json → текстовая дельта / итог / прочее
@@ -312,5 +333,191 @@ mod tests {
         assert_eq!(parse_stream_line(thinking), StreamLine::Other);
         assert_eq!(parse_stream_line(result), StreamLine::Result { text: Some("Hi there".into()), is_error: false });
         assert_eq!(parse_stream_line("not json"), StreamLine::Other);
+    }
+
+    // ── P1/P2: запуск на поддельном `claude` (docs/TESTING.md, R-AI-02…06) ──
+
+    #[cfg(unix)]
+    use std::sync::mpsc;
+    #[cfg(unix)]
+    use std::time::Duration;
+
+    /// R-AI-02
+    #[test]
+    fn stream_line_edge_cases() {
+        let error = r#"{"type":"result","is_error":true}"#;
+        let no_flag = r#"{"type":"result","result":"x"}"#;
+
+        assert_eq!(parse_stream_line(error), StreamLine::Result { text: None, is_error: true });
+        assert_eq!(parse_stream_line(no_flag), StreamLine::Result { text: Some("x".into()), is_error: false });
+        assert_eq!(parse_stream_line(r#"{"type":"system","subtype":"init"}"#), StreamLine::Other);
+        assert_eq!(parse_stream_line(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta"}}}"#), StreamLine::Other);
+        assert_eq!(parse_stream_line(""), StreamLine::Other);
+    }
+
+    /// Поддельный `claude`: аргументы и stdin — в файлы рядом, затем `body` (sh)
+    #[cfg(unix)]
+    fn fake_claude(name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::db::testing::temp_dir(&format!("fake-claude-{name}"));
+
+        let bin = dir.join("claude");
+
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{d}/args\"\ncat > \"{d}/stdin\"\n{body}\n", d = dir.display());
+
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        bin
+    }
+
+    /// Запустить и собрать события до итога (done или error)
+    #[cfg(unix)]
+    fn run_fake(bin: &Path, session: &str, prompt: &str) -> Vec<String> {
+        let (tx, rx) = mpsc::channel();
+
+        let tx = Mutex::new(tx);
+
+        let req = RunRequest { session_id: session.into(), model: String::new(), system: "be brief".into(), prompt: prompt.into() };
+
+        start(
+            bin.to_str().unwrap(),
+            req,
+            Arc::new(move |event| {
+                let line = match event {
+                    AiEvent::Chunk(p) => format!("chunk:{}:{}", p.session_id, p.text),
+                    AiEvent::Done(p) => format!("done:{}:{}:{}", p.session_id, p.ok, p.content),
+                    AiEvent::Error(p) => format!("error:{}:{}", p.session_id, p.message.trim()),
+                };
+
+                let _ = tx.lock().unwrap().send(line);
+            }),
+        )
+        .unwrap();
+
+        let mut events = Vec::new();
+
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(10)) {
+            let last = event.starts_with("done:") || event.starts_with("error:");
+
+            events.push(event);
+
+            if last {
+                break;
+            }
+        }
+
+        events
+    }
+
+    #[cfg(unix)]
+    const DELTA: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"%s"}}}"#;
+
+    /// R-AI-03: куски → события, итог из result; промпт — в stdin; CLI без MCP и инструментов
+    #[cfg(unix)]
+    #[test]
+    fn run_streams_chunks_then_done() {
+        let body = format!(
+            "printf '{d}\\n' 'При'\nprintf '{d}\\n' 'вет'\necho 'not json'\necho '{{\"type\":\"result\",\"is_error\":false,\"result\":\"Привет!\"}}'",
+            d = DELTA.replace('%', "%%").replace("%%s", "%s")
+        );
+
+        let bin = fake_claude("ok", &body);
+
+        let events = run_fake(&bin, "s1", "история чата\nвторая строка");
+
+        assert_eq!(events, ["chunk:s1:При", "chunk:s1:вет", "done:s1:true:Привет!"]);
+
+        let dir = bin.parent().unwrap();
+
+        assert_eq!(std::fs::read_to_string(dir.join("stdin")).unwrap(), "история чата\nвторая строка");
+
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+
+        let args: Vec<&str> = args.lines().collect();
+
+        for expected in ["-p", "--strict-mcp-config", "--append-system-prompt"] {
+            assert!(args.contains(&expected), "{expected} нет в {args:?}");
+        }
+
+        let tools = args.iter().position(|a| *a == "--tools").unwrap();
+        let model = args.iter().position(|a| *a == "--model").unwrap();
+
+        assert_eq!((args[tools + 1], args[model + 1]), ("", DEFAULT_MODEL));
+    }
+
+    /// R-AI-04: ошибка без текста — событие ошибки с stderr
+    #[cfg(unix)]
+    #[test]
+    fn run_reports_stderr_on_error() {
+        let body = "echo 'Invalid API key · Please run /login' >&2\necho '{\"type\":\"result\",\"is_error\":true}'\nexit 1";
+
+        let events = run_fake(&fake_claude("err", body), "s2", "hi");
+
+        assert_eq!(events, ["error:s2:Invalid API key · Please run /login"]);
+
+        // Упал молча — общий текст
+        let silent = run_fake(&fake_claude("silent", "echo '{\"type\":\"result\",\"is_error\":true}'\nexit 3"), "s3", "hi");
+
+        assert_eq!(silent, ["error:s3:claude вернул ошибку"]);
+    }
+
+    /// R-AI-05: отмена завершает процесс, ответ — «не успех»; отмена без процесса — не ошибка
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_running_answer() {
+        let bin = fake_claude("slow", &format!("printf '{}\\n' 'part'\nexec sleep 30", DELTA.replace('%', "%%").replace("%%s", "%s")));
+
+        let (tx, rx) = mpsc::channel();
+
+        let tx = Mutex::new(tx);
+
+        let req = RunRequest { session_id: "s4".into(), model: "opus".into(), system: String::new(), prompt: "hi".into() };
+
+        start(
+            bin.to_str().unwrap(),
+            req,
+            Arc::new(move |event| {
+                let line = match event {
+                    AiEvent::Chunk(p) => format!("chunk:{}", p.text),
+                    AiEvent::Done(p) => format!("done:{}:{}", p.ok, p.content),
+                    AiEvent::Error(p) => format!("error:{}", p.message),
+                };
+
+                let _ = tx.lock().unwrap().send(line);
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "chunk:part");
+
+        cancel("s4").unwrap();
+
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "done:false:part");
+
+        cancel("s4").unwrap();
+        cancel("never-started").unwrap();
+
+        let args = std::fs::read_to_string(bin.parent().unwrap().join("args")).unwrap();
+
+        assert!(args.contains("opus") && !args.contains("--append-system-prompt"));
+    }
+
+    /// R-AI-06
+    #[cfg(unix)]
+    #[test]
+    fn check_reports_version_or_error() {
+        let bin = fake_claude("version", "echo '2.1.0 (Claude Code)'");
+
+        let ok = check(Some(bin.to_string_lossy().into_owned())).unwrap();
+
+        assert_eq!(ok, format!("{}  —  2.1.0 (Claude Code)", bin.display()));
+
+        let failing = fake_claude("broken", "echo 'boom' >&2\nexit 2");
+
+        assert!(check(Some(failing.to_string_lossy().into_owned())).unwrap_err().contains("boom"));
+
+        assert!(check(Some("/nonexistent/claude".into())).unwrap_err().starts_with("Не удалось запустить"));
     }
 }

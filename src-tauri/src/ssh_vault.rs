@@ -363,22 +363,7 @@ fn with_newline(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ssh_key::{Algorithm, LineEnding, PrivateKey};
-
-    /// Новый ED25519: (приватный в OpenSSH, строка .pub с комментарием)
-    fn new_key(comment: &str, passphrase: &str) -> (String, String) {
-        let mut rng = rand::rngs::OsRng;
-
-        let mut key = PrivateKey::random(&mut rng, Algorithm::Ed25519).unwrap();
-
-        key.set_comment(comment);
-
-        let public = key.public_key().to_openssh().unwrap();
-
-        let key = if passphrase.is_empty() { key } else { key.encrypt(&mut rng, passphrase).unwrap() };
-
-        (key.to_openssh(LineEnding::LF).unwrap().to_string(), public)
-    }
+    use crate::db::testing::{self, key_pair as new_key};
 
     fn record(id: &str, private_key: &str, public_key: &str) -> SshKeyRecord {
         SshKeyRecord {
@@ -475,5 +460,173 @@ mod tests {
         assert_eq!(result.id_map["y"], kept);
         assert_eq!(result.id_map[taken], ids[1]);
         assert!(!result.id_map.contains_key("z"));
+    }
+
+    // ── P0: хранилище через базу (docs/TESTING.md, R-SV-04…09) ──
+
+    fn path_str(p: &Path) -> &str {
+        p.to_str().unwrap()
+    }
+
+    /// R-SV-04: что принимается и с какими кодами отказ
+    #[test]
+    fn import_file_accepts_keys_and_explains_refusals() {
+        let _db = testing::fresh_db();
+
+        let dir = testing::temp_dir("vault-import");
+
+        let (private, public) = new_key("me@host", "secret");
+
+        std::fs::write(dir.join("id_ok"), &private).unwrap();
+        std::fs::write(dir.join("id_ok.pub"), format!("{public}\n")).unwrap();
+
+        // Выбрали .pub — берётся его пара
+        let stored = import_file(path_str(&dir.join("id_ok.pub"))).unwrap();
+
+        assert_eq!((stored.name.as_str(), stored.comment.as_str(), stored.encrypted), ("id_ok", "me@host", Some(true)));
+
+        std::fs::write(dir.join("putty.ppk"), "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a key").unwrap();
+
+        assert_eq!(import_file(path_str(&dir.join("putty.ppk"))).unwrap_err(), ERR_PUTTY);
+        assert_eq!(import_file(path_str(&dir.join("notes.txt"))).unwrap_err(), ERR_NOT_PRIVATE);
+        assert_eq!(import_file(path_str(&dir.join("missing"))).unwrap_err(), ERR_UNREADABLE);
+
+        assert_eq!(crate::db::load_ssh_keys().unwrap().len(), 1);
+    }
+
+    /// R-SV-04: традиционный PEM — публичная часть через ssh-keygen; с passphrase и без .pub — отказ
+    #[cfg(unix)]
+    #[test]
+    fn import_pem_uses_ssh_keygen() {
+        let _db = testing::fresh_db();
+
+        let dir = testing::temp_dir("vault-pem");
+
+        let keygen = |name: &str, passphrase: &str| {
+            std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "rsa", "-b", "2048", "-m", "PEM", "-N", passphrase, "-C", "pem", "-f"])
+                .arg(dir.join(name))
+                .status()
+        };
+
+        // ssh-keygen в системе нет — проверять нечем
+        let Ok(status) = keygen("id_pem", "") else { return };
+
+        assert!(status.success());
+        assert!(keygen("id_pem_locked", "phrase").unwrap().success());
+
+        for name in ["id_pem.pub", "id_pem_locked.pub"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+
+        let stored = import_file(path_str(&dir.join("id_pem"))).unwrap();
+
+        assert_eq!((stored.key_type.as_str(), stored.private_format.as_str()), ("RSA", "pem"));
+
+        assert_eq!(import_file(path_str(&dir.join("id_pem_locked"))).unwrap_err(), ERR_NO_PUBLIC);
+    }
+
+    /// R-SV-05
+    #[test]
+    fn importing_same_key_twice_returns_existing() {
+        let _db = testing::fresh_db();
+
+        let dir = testing::temp_dir("vault-twice");
+
+        let (private, _) = new_key("k", "");
+
+        std::fs::write(dir.join("a"), &private).unwrap();
+        std::fs::write(dir.join("b"), &private).unwrap();
+
+        let first = import_file(path_str(&dir.join("a"))).unwrap();
+        let second = import_file(path_str(&dir.join("b"))).unwrap();
+
+        assert_eq!(first.id, second.id);
+        assert_eq!(list().unwrap().len(), 1);
+    }
+
+    /// R-SV-06: на фронт приватная часть не уходит
+    #[test]
+    fn frontend_never_sees_private_key() {
+        let (private, public) = new_key("k", "");
+
+        let json = serde_json::to_string(&describe(&record("a", &private, &public))).unwrap();
+
+        let body: String = private.lines().filter(|l| !l.starts_with("-----")).collect();
+
+        assert!(!json.contains("PRIVATE KEY"));
+        assert!(!json.contains(&body[..40]));
+    }
+
+    /// R-SV-07: сохранение в файл — права 600 даже поверх существующего файла
+    #[cfg(unix)]
+    #[test]
+    fn save_to_file_writes_owner_only_key() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _db = testing::fresh_db();
+
+        let dir = testing::temp_dir("vault-save");
+
+        let (private, public) = new_key("k", "");
+
+        crate::db::insert_ssh_key(&record("k1", private.trim_end(), &public)).unwrap();
+
+        let target = dir.join("restored");
+
+        std::fs::write(&target, "old").unwrap();
+
+        ssh_keys::set_mode(&target, 0o644).unwrap();
+
+        save_to_file("k1", path_str(&target)).unwrap();
+
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), format!("{}\n", private.trim_end()));
+        assert_eq!(std::fs::read_to_string(dir.join("restored.pub")).unwrap(), format!("{public}\n"));
+
+        assert_eq!(save_to_file("nope", path_str(&dir.join("x"))).unwrap_err(), ERR_NOT_FOUND);
+    }
+
+    /// R-SV-08: для запуска на диск пишется только публичная часть
+    #[test]
+    fn launch_key_puts_only_public_part_on_disk() {
+        let _db = testing::fresh_db();
+
+        let (private, public) = new_key("k", "");
+
+        crate::db::insert_ssh_key(&record("k1", &private, &public)).unwrap();
+
+        assert_eq!(launch_key("k1").unwrap(), private);
+
+        let written = std::fs::read_to_string(public_key_path("k1")).unwrap();
+
+        assert_eq!(written, format!("{public}\n"));
+
+        let leaked = std::fs::read_dir(public_key_path("k1").parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|e| std::fs::read_to_string(e.path()).unwrap_or_default().contains("PRIVATE KEY"));
+
+        assert!(!leaked);
+
+        // Ссылка из чужого файла вроде «../../x» — просто «нет такого ключа», файл не пишется
+        assert_eq!(launch_key("../../escape").unwrap_err(), ERR_NOT_FOUND);
+    }
+
+    /// R-SV-09
+    #[test]
+    fn rename_refuses_empty_name() {
+        let _db = testing::fresh_db();
+
+        let (private, public) = new_key("k", "");
+
+        crate::db::insert_ssh_key(&record("k1", &private, &public)).unwrap();
+
+        assert_eq!(rename("k1", "   ").unwrap_err(), ERR_EMPTY_NAME);
+
+        rename("k1", "  prod  ").unwrap();
+
+        assert_eq!(list().unwrap()[0].name, "prod");
     }
 }

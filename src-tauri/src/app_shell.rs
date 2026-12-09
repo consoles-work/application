@@ -275,3 +275,36 @@ fn quit_dialog_labels(lang: &str) -> (&'static str, &'static str, &'static str, 
         _    => ("Выход", "Вы уверены, что хотите выйти?\nВсе открытые терминальные сессии будут закрыты.", "Выйти", "Отмена"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LANGS: [&str; 5] = ["ru", "en", "zh", "fr", "kk"];
+
+    /// R-APP-01: подписи трея и диалога выхода есть на всех языках; неизвестный язык — русский, как интерфейс по умолчанию
+    #[test]
+    fn labels_for_every_language() {
+        for lang in LANGS {
+            let (open, quit) = tray_labels(lang);
+            let (title, text, ok, cancel) = quit_dialog_labels(lang);
+
+            assert!([open, quit, title, text, ok, cancel].iter().all(|s| !s.is_empty()), "{lang}");
+        }
+
+        let distinct: std::collections::HashSet<_> = LANGS.iter().map(|l| tray_labels(l).0).collect();
+
+        assert_eq!(distinct.len(), LANGS.len(), "у каждого языка свои подписи");
+
+        assert_eq!(tray_labels("de"), tray_labels("ru"));
+        assert_eq!(quit_dialog_labels(""), quit_dialog_labels("ru"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn about_label_for_every_language() {
+        for lang in LANGS {
+            assert!(about_label(lang).contains("Consoles.work"), "{lang}");
+        }
+    }
+}

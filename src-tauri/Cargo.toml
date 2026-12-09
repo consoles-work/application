@@ -61,6 +61,23 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Криптография в отладочной сборке и тестах — с оптимизацией: без неё PBKDF2 (100 000
+# итераций, экспорт .dchub) и Argon2 (пароль на вход) идут секунды на каждый вызов
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 # Оптимизация размера бинарника
 strip = true

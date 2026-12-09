@@ -1,0 +1,124 @@
+# Автотесты на каждый push и pull request; build.yml по тегу вызывает этот же workflow
+# и собирает релиз, только если тесты зелёные. Список тестов — docs/TESTING.md.
+name: Tests
+
+on:
+  push:
+    branches: ['**'] # теги — через build.yml
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  frontend:
+    name: Frontend (Vitest, tsc, переводы, контракты IPC)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Версии в package.json / Cargo.toml совпадают
+        run: npm run version:check
+
+      - name: Типы приложения
+        run: npx tsc --noEmit
+
+      - name: Типы тестов
+        run: npx tsc -p tsconfig.test.json
+
+      - name: Тесты с покрытием
+        run: npm run test:coverage
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-frontend
+          path: coverage/
+
+  rust:
+    name: Rust (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: Linux
+          - os: macos-latest
+            name: macOS
+          - os: windows-latest
+            name: Windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Системные библиотеки Tauri (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+
+      # generate_context! встраивает папку фронта при компиляции — для тестов хватит заглушки
+      - name: Заглушка собранного фронта
+        shell: bash
+        run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+
+      # Ключ БД не задаётся: build.rs берёт dev-ключ, тесты не зависят от боевого
+      - name: cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # Одного прогона хватает; cargo fmt не проверяется — rustfmt.toml нет, код выровнен вручную
+      - name: cargo clippy
+        if: matrix.os == 'ubuntu-22.04'
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  e2e-ui:
+    name: E2E интерфейса (Playwright, Chromium + WebKit)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Браузеры Playwright
+        run: npx playwright install --with-deps chromium webkit
+
+      # Фронт из `npm run dev`, бэкенд Tauri подменён (e2e/ui/fake-backend.js)
+      - run: npm run test:e2e
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+
+  # Настоящее приложение в Linux-контейнере: Xvfb, tauri-driver, sshd (docs/TESTING.md, 6.2).
+  # Долго (сборка в контейнере) — только для main и релизных тегов
+  e2e-app:
+    name: E2E приложения (Linux, tauri-driver)
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: bash scripts/e2e-app.sh
+

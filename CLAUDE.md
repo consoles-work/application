@@ -18,7 +18,14 @@ npm run dev              # только фронтенд в браузере (б
 npm run build            # сборка фронтенда без Tauri
 npm run version:check    # текущая версия + проверка, что копии совпадают
 npm run version:bump -- patch|minor|major|X.Y.Z   # поднять версию (без git)
+npm test                 # тесты фронта (Vitest + jsdom) и проверка типов тестов
+npm run test:rust        # тесты Rust (cargo test)
+npm run test:all         # всё вместе; test:watch / test:coverage — по ситуации
+npm run test:e2e         # E2E интерфейса: Playwright, Chromium + WebKit, бэкенд подменён
+npm run test:e2e:app     # E2E настоящего приложения: Docker, Linux, tauri-driver, sshd
 ```
+
+Тесты: список, приоритеты и порядок внедрения — `docs/TESTING.md` (id теста стоит в комментарии над ним). Фронт — `src/**/*.test.ts(x)` рядом с модулем, общее — `src/test/` (setup, фабрики данных `fixtures.ts`, подмена бэкенда `ipc.ts` поверх `mockIPC`, контракты фронт ↔ Rust и переводов `contracts.test.ts`); типы тестов — `tsconfig.test.json` (в основном `tsconfig.json` тесты исключены, Node-типов там нет). Rust — `#[cfg(test)] mod tests` в модуле; общая тестовая база — `db::testing` (`fresh_db()` — пустая зашифрованная база во временной папке, тесты с ней идут по одному; `memory_db()`; фабрики дерева, `key_pair`). Папку данных подменяет env `CONSOLES_DATA_DIR` — тесты и E2E не трогают базу пользователя. Золотые файлы `.dchub` — `src-tauri/tests/fixtures/`, пересоздаются только при смене формата. E2E: `e2e/ui/` — Playwright, поддельный бэкенд Tauri `fake-backend.js` (подключается до загрузки страницы, данные в `localStorage`); `e2e/app/` — свой клиент WebDriver (`webdriver.mjs`, без зависимостей) и сценарии на `node:test`, запуск — `scripts/e2e-app.sh` в образе `docker/Dockerfile.e2e`. CI — `.github/workflows/test.yml` на каждый push/PR (E2E приложения — только `main` и теги); `build.yml` по тегу собирает релиз только после зелёных тестов.
 
 Версия — только в `package.json` (`tauri.conf.json` ссылается на него, фронт берёт через `__APP_VERSION__`). Правила — `docs/RULES.md`, «Версии»; изменения — `CHANGELOG.md`.
 

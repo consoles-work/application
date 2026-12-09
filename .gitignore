@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-linux/
+coverage/
 src-tauri/target/
 .vite/
 *.log
@@ -15,3 +16,5 @@ Thumbs.db
 
 # Сырые JSON Trivy (скилл trivy-scan): десятки МБ, воспроизводятся сканом; отчёт report.md — в git
 docs/security/*/raw/
+playwright-report/
+test-results/

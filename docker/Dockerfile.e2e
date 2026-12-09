@@ -1,0 +1,20 @@
+# E2E настоящего приложения на Linux (docs/TESTING.md, раздел 6.2): сборщик Tauri +
+# виртуальный экран, WebDriver для WebKitGTK, tauri-driver и sshd для SSH-сценариев.
+# Запуск — scripts/e2e-app.sh. На macOS так не проверить: у WKWebView нет WebDriver.
+ARG BASE=devconsole-hub-linux-builder
+FROM ${BASE}
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb \
+    xauth \
+    webkit2gtk-driver \
+    openssh-server \
+    openssh-client \
+    dbus-x11 \
+    procps \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN cargo install tauri-driver --locked
+
+# Пользователь для SSH-сценариев: вход по паролю и по ключу
+RUN useradd -m -s /bin/bash e2e && echo 'e2e:e2e-pass' | chpasswd && mkdir -p /run/sshd

@@ -22,7 +22,11 @@
 //  - JSON-колонки (переменные окружения, теги, быстрые команды) с битым JSON
 //    читаются как пустые, строка, которая не разобралась, в списке пропускается —
 //    одна испорченная запись не должна прятать остальные;
-//  - настройки `security.*` наружу не отдаются (хеш пароля — только security.rs).
+//  - настройки `security.*` наружу не отдаются (хеш пароля — только security.rs);
+//  - поиск по wiki: строка пользователя — набор слов (каждое ищется по началу),
+//    а не язык запросов SQLite; индекс поиска ведёт сама база вслед за страницами;
+//  - папку данных можно подменить переменной окружения — так тесты и E2E
+//    работают со своей временной папкой и не трогают базу пользователя.
 //
 // Rust-новичкам:
 // - `static` — глобальная переменная (живёт всё время работы программы)
@@ -151,6 +155,21 @@ const SCHEMA: &str = "
         content_rowid='rowid'
     );
 
+    -- Индекс с внешним содержимым сам за таблицей не следит: без этих триггеров слова
+    -- удалённой страницы оставались в индексе и находили новую страницу с тем же rowid
+    CREATE TRIGGER IF NOT EXISTS wiki_fts_insert AFTER INSERT ON wiki_pages BEGIN
+        INSERT INTO wiki_fts(rowid, title, content, tags) VALUES (new.rowid, new.title, new.content, new.tags);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS wiki_fts_delete AFTER DELETE ON wiki_pages BEGIN
+        INSERT INTO wiki_fts(wiki_fts, rowid, title, content, tags) VALUES ('delete', old.rowid, old.title, old.content, old.tags);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS wiki_fts_update AFTER UPDATE ON wiki_pages BEGIN
+        INSERT INTO wiki_fts(wiki_fts, rowid, title, content, tags) VALUES ('delete', old.rowid, old.title, old.content, old.tags);
+        INSERT INTO wiki_fts(rowid, title, content, tags) VALUES (new.rowid, new.title, new.content, new.tags);
+    END;
+
     -- Индексы
     CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id);
     CREATE INDEX IF NOT EXISTS idx_consoles_project ON consoles(project_id);
@@ -215,7 +234,13 @@ const DATA_MIGRATIONS: &[&str] = &[
     //    показывалось свёрнутым, а каждое раскрытие писало 1 — в старых БД раскрыто почти всё.
     //    Один раз сворачиваем, дальше состояние запоминается как есть.
     "UPDATE workspaces SET is_expanded = 0; UPDATE projects SET is_expanded = 0;",
+    // 2. До триггеров индекса поиска wiki в нём копились записи удалённых и перезаписанных
+    //    страниц — перестраиваем его по таблице один раз, дальше его ведут триггеры.
+    "INSERT INTO wiki_fts(wiki_fts) VALUES('rebuild');",
 ];
+
+/// Папка данных вместо стандартной, если переменная задана (тесты, E2E)
+const DATA_DIR_ENV: &str = "CONSOLES_DATA_DIR";
 
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 
@@ -229,19 +254,36 @@ pub fn init() -> Result<(), Box<dyn std::error::Error>> {
     println!("📂 Database path: {:?}", path);
 
     // 1–2. Открыть с ключом; старую незашифрованную БД — в сторону.
-    let conn = match open_encrypted(&path)? {
-        Some(conn) => conn,
-        None => {
-            let backup_path = path.with_extension("db.plaintext_backup");
+    let conn = open_or_replace(&path)?;
 
-            std::fs::rename(&path, &backup_path)?;
+    // 3–5. Журнал, внешние ключи, схема, миграции, старая статистика.
+    prepare(&conn)?;
 
-            println!("⚠️  Old plain-text DB moved to: {:?}, creating new encrypted database", backup_path);
+    DB.set(Mutex::new(conn)).map_err(|_| "Database already initialized")?;
 
-            open_encrypted(&path)?.ok_or("new encrypted database is not readable")?
-        }
-    };
+    println!("✅ Database initialized (encrypted)");
 
+    Ok(())
+}
+
+/// Шаги 1–2 init: зашифрованная база по пути; чужой или незашифрованный файл
+/// откладывается рядом с суффиксом .plaintext_backup, вместо него — новая база
+fn open_or_replace(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
+    if let Some(conn) = open_encrypted(path)? {
+        return Ok(conn);
+    }
+
+    let backup_path = path.with_extension("db.plaintext_backup");
+
+    std::fs::rename(path, &backup_path)?;
+
+    println!("⚠️  Old plain-text DB moved to: {:?}, creating new encrypted database", backup_path);
+
+    Ok(open_encrypted(path)?.ok_or("new encrypted database is not readable")?)
+}
+
+/// Шаги 3–5 init: открытая база готова к работе — и новая, и любой старой версии
+fn prepare(conn: &Connection) -> rusqlite::Result<()> {
     // 3. Режим журнала и внешние ключи.
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
 
@@ -249,17 +291,14 @@ pub fn init() -> Result<(), Box<dyn std::error::Error>> {
     conn.execute_batch(SCHEMA)?;
 
     for migration in MIGRATIONS {
+        // «duplicate column name» — колонка уже есть, это не ошибка
         conn.execute(migration, []).ok();
     }
 
-    apply_data_migrations(&conn)?;
+    apply_data_migrations(conn)?;
 
     // 5. Старая статистика.
-    prune_usage_stats(&conn);
-
-    DB.set(Mutex::new(conn)).map_err(|_| "Database already initialized")?;
-
-    println!("✅ Database initialized (encrypted)");
+    prune_usage_stats(conn);
 
     Ok(())
 }
@@ -623,8 +662,13 @@ pub fn load_all_wiki_pages() -> Result<Vec<WikiPage>, String> {
     query_all(&*conn()?, &format!("SELECT {WIKI_COLUMNS} FROM wiki_pages ORDER BY created_at"), [], wiki_from_row)
 }
 
-/// До 50 лучших совпадений полнотекстового поиска
+/// До 50 лучших совпадений полнотекстового поиска. Строка пользователя — набор
+/// слов, а не синтаксис FTS5: кавычка, `-` или `NEAR` в поиске не дают ошибку
 pub fn search_wiki_fts(query: &str) -> Result<Vec<WikiPage>, String> {
+    let Some(query) = fts_query(query) else {
+        return Ok(Vec::new());
+    };
+
     let columns = WIKI_COLUMNS.split(", ").map(|c| format!("wp.{c}")).collect::<Vec<_>>().join(", ");
 
     query_all(
@@ -635,25 +679,20 @@ pub fn search_wiki_fts(query: &str) -> Result<Vec<WikiPage>, String> {
     )
 }
 
-/// Создать или обновить страницу и её запись в индексе поиска
+/// Создать или обновить страницу; индекс поиска обновляют триггеры. Обновление — на
+/// месте (не REPLACE): при REPLACE триггер удаления не срабатывает и индекс расходится
 pub fn upsert_wiki_page(page: &WikiPage) -> Result<(), String> {
-    let db = conn()?;
-
     let tags_json = serde_json::to_string(&page.tags).unwrap_or_default();
 
-    db.execute(
-        &format!("INSERT OR REPLACE INTO wiki_pages ({WIKI_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+    execute(
+        &format!(
+            "INSERT INTO wiki_pages ({WIKI_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET parent_type = excluded.parent_type, parent_id = excluded.parent_id,
+                 title = excluded.title, content = excluded.content, tags = excluded.tags, pinned = excluded.pinned,
+                 created_at = excluded.created_at, updated_at = excluded.updated_at"
+        ),
         params![page.id, page.parent_type, page.parent_id, page.title, page.content, tags_json, page.pinned as i32, page.created_at, page.updated_at],
     )
-    .map_err(|e| e.to_string())?;
-
-    db.execute(
-        "INSERT OR REPLACE INTO wiki_fts(rowid, title, content, tags) SELECT rowid, title, content, tags FROM wiki_pages WHERE id = ?1",
-        params![page.id],
-    )
-    .map_err(|e| e.to_string())?;
-
-    Ok(())
 }
 
 pub fn delete_wiki_page_by_id(id: &str) -> Result<(), String> {
@@ -937,6 +976,19 @@ fn is_valid_usage(e: &UsageStat) -> bool {
     e.day.len() == 10 && (0..24).contains(&e.hour) && e.value > 0 && !e.metric.is_empty()
 }
 
+/// Поиск wiki: каждое слово — строкой в кавычках с поиском по началу слова, все
+/// слова обязательны. None — искать нечего
+fn fts_query(raw: &str) -> Option<String> {
+    let words: Vec<String> = raw
+        .split_whitespace()
+        .map(|word| word.replace('"', ""))
+        .filter(|word| !word.is_empty())
+        .map(|word| format!("\"{word}\"*"))
+        .collect();
+
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 fn load_consoles(db: &Connection, project_id: &str) -> Result<Vec<ConsoleConfig>, String> {
     query_all(
         db,
@@ -1105,7 +1157,10 @@ pub fn app_dir() -> PathBuf {
     //   macOS:   ~/Library/Application Support/
     //   Linux:   ~/.local/share/
     //   Windows: C:\Users\<User>\AppData\Roaming\
-    let dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("consoles-work");
+    let dir = match std::env::var_os(DATA_DIR_ENV) {
+        Some(dir) => PathBuf::from(dir),
+        None => dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("consoles-work"),
+    };
 
     // Не создалась — открытие файла в ней вернёт понятную ошибку
     std::fs::create_dir_all(&dir).ok();
@@ -1115,6 +1170,156 @@ pub fn app_dir() -> PathBuf {
 
 fn db_path() -> PathBuf {
     app_dir().join("data.db")
+}
+
+/// Общая тестовая база для тестов всех модулей: глобальное соединение открыто на
+/// файле во временной папке (там же askpass и публичные части ключей хранилища),
+/// тесты с базой идут по одному, каждый начинает с пустых таблиц.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::sync::Once;
+
+    static DIR: Once = Once::new();
+    static OPENED: Once = Once::new();
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Временная папка данных приложения — одна на прогон тестов
+    pub fn data_dir() -> PathBuf {
+        DIR.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("consoles-work-tests-{}", std::process::id()));
+
+            let _ = std::fs::remove_dir_all(&dir);
+
+            std::env::set_var(DATA_DIR_ENV, &dir);
+        });
+
+        app_dir()
+    }
+
+    /// Пустая база. Замок держать до конца теста — другие тесты с базой ждут
+    pub fn fresh_db() -> MutexGuard<'static, ()> {
+        // Упавший тест отравляет замок — следующим это не мешает
+        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+
+        data_dir();
+
+        OPENED.call_once(|| init().expect("тестовая база не открылась"));
+
+        conn()
+            .expect("тестовая база занята")
+            .execute_batch(
+                "DELETE FROM workspaces; DELETE FROM wiki_pages;
+                 DELETE FROM ai_sessions; DELETE FROM settings; DELETE FROM ssh_keys; DELETE FROM usage_stats;",
+            )
+            .expect("тестовая база не очистилась");
+
+        guard
+    }
+
+    /// Новая in-memory база со всей схемой — для тестов SQL без глобального соединения
+    pub fn memory_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory база");
+
+        prepare(&conn).expect("схема");
+
+        conn
+    }
+
+    pub fn workspace(id: &str, name: &str) -> Workspace {
+        Workspace {
+            id: id.into(),
+            name: name.into(),
+            icon: "📁".into(),
+            color: "#58a6ff".into(),
+            sort_order: 0,
+            is_expanded: true,
+            projects: Vec::new(),
+        }
+    }
+
+    pub fn project(id: &str, workspace_id: &str) -> Project {
+        Project {
+            id: id.into(),
+            workspace_id: workspace_id.into(),
+            name: format!("project {id}"),
+            icon: "📁".into(),
+            color: "#58a6ff".into(),
+            path: String::new(),
+            default_shell: "bash".into(),
+            env_vars: HashMap::new(),
+            sort_order: 0,
+            is_expanded: true,
+            is_danger: false,
+            danger_label: "PRODUCTION".into(),
+            consoles: Vec::new(),
+        }
+    }
+
+    /// SSH-консоль с паролем и passphrase — у секретов узнаваемые значения
+    pub fn ssh_console(id: &str, project_id: &str) -> ConsoleConfig {
+        ConsoleConfig {
+            id: id.into(),
+            project_id: project_id.into(),
+            name: format!("console {id}"),
+            shell_override: None,
+            cwd_override: None,
+            startup_cmd: None,
+            env_vars: None,
+            sort_order: 0,
+            is_danger: false,
+            danger_label: "PRODUCTION".into(),
+            connection_type: "ssh".into(),
+            ssh_host: "example.com".into(),
+            ssh_port: 22,
+            ssh_user: "deploy".into(),
+            ssh_key_path: String::new(),
+            ssh_extra_args: String::new(),
+            ssh_passphrase: "SECRET-PHRASE".into(),
+            ssh_password: "SECRET-PASSWORD".into(),
+            note: String::new(),
+            hosting: String::new(),
+            quick_commands: Vec::new(),
+            icon: String::new(),
+            color: String::new(),
+            ssh_key_id: String::new(),
+        }
+    }
+
+    /// В глобальной базе: воркспейс w → проект p → консоль c
+    pub fn seed_tree(w: &str, p: &str, c: &str) {
+        save_workspace(&workspace(w, &format!("workspace {w}"))).expect("воркспейс");
+        save_project(&project(p, w)).expect("проект");
+        save_console(&ssh_console(c, p)).expect("консоль");
+    }
+
+    /// Новый ED25519: (приватный в OpenSSH, строка .pub с комментарием); passphrase пустая — без шифрования
+    pub fn key_pair(comment: &str, passphrase: &str) -> (String, String) {
+        use ssh_key::{Algorithm, LineEnding, PrivateKey};
+
+        let mut rng = rand::rngs::OsRng;
+
+        let mut key = PrivateKey::random(&mut rng, Algorithm::Ed25519).expect("ключ");
+
+        key.set_comment(comment);
+
+        let public = key.public_key().to_openssh().expect("публичная часть");
+
+        let key = if passphrase.is_empty() { key } else { key.encrypt(&mut rng, passphrase).expect("шифрование ключа") };
+
+        (key.to_openssh(LineEnding::LF).expect("OpenSSH").to_string(), public)
+    }
+
+    /// Временная папка для файлов одного теста
+    pub fn temp_dir(name: &str) -> PathBuf {
+        let dir = data_dir().join("tmp").join(name);
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        std::fs::create_dir_all(&dir).expect("временная папка");
+
+        dir
+    }
 }
 
 #[cfg(test)]
@@ -1186,5 +1391,659 @@ mod tests {
         // Удалённый узел и проект без родителя — ошибка
         assert!(write_order(&conn, TreeLevel::Project, Some("w2"), &order(&["gone"])).is_err());
         assert!(write_order(&conn, TreeLevel::Console, None, &order(&["x"])).is_err());
+    }
+
+    // ── P0: схема, шифрование, каскады, секреты (docs/TESTING.md) ──
+
+    fn tables(conn: &Connection) -> Vec<String> {
+        ids(conn, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'wiki_fts_%' ORDER BY name")
+    }
+
+    /// R-DB-03
+    #[test]
+    fn prepare_creates_schema_and_is_idempotent() {
+        let conn = testing::memory_db();
+
+        let expected =
+            ["ai_messages", "ai_sessions", "consoles", "projects", "settings", "ssh_keys", "usage_stats", "wiki_fts", "wiki_pages", "workspaces"];
+
+        assert_eq!(tables(&conn), expected);
+
+        conn.execute("INSERT INTO workspaces (id, name) VALUES ('w', 'keep me')", []).unwrap();
+
+        prepare(&conn).unwrap();
+
+        assert_eq!(ids(&conn, "SELECT name FROM workspaces"), ["keep me"]);
+    }
+
+    /// R-DB-04: база первых версий — без колонок, добавленных миграциями
+    #[test]
+    fn migrations_upgrade_old_console_table() {
+        let conn = Connection::open_in_memory().unwrap();
+
+        conn.execute_batch(
+            "CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '📁',
+                 color TEXT NOT NULL DEFAULT '#58a6ff', sort_order INTEGER NOT NULL DEFAULT 0, is_expanded INTEGER NOT NULL DEFAULT 1);
+             CREATE TABLE projects (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                 name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '📁', color TEXT NOT NULL DEFAULT '#58a6ff', path TEXT NOT NULL DEFAULT '',
+                 default_shell TEXT NOT NULL DEFAULT 'bash', env_vars TEXT NOT NULL DEFAULT '{}', sort_order INTEGER NOT NULL DEFAULT 0,
+                 is_expanded INTEGER NOT NULL DEFAULT 1, is_danger INTEGER NOT NULL DEFAULT 0, danger_label TEXT NOT NULL DEFAULT 'PRODUCTION');
+             CREATE TABLE consoles (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 name TEXT NOT NULL, shell_override TEXT, cwd_override TEXT, startup_cmd TEXT, env_vars TEXT,
+                 sort_order INTEGER NOT NULL DEFAULT 0, is_danger INTEGER NOT NULL DEFAULT 0, danger_label TEXT NOT NULL DEFAULT 'PRODUCTION',
+                 connection_type TEXT NOT NULL DEFAULT 'local', ssh_host TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 22,
+                 ssh_user TEXT NOT NULL DEFAULT '', ssh_passphrase TEXT NOT NULL DEFAULT '', ssh_password TEXT NOT NULL DEFAULT '',
+                 ssh_key_path TEXT NOT NULL DEFAULT '', ssh_extra_args TEXT NOT NULL DEFAULT '');
+             INSERT INTO workspaces (id, name) VALUES ('w', 'w');
+             INSERT INTO projects (id, workspace_id, name) VALUES ('p', 'w', 'p');
+             INSERT INTO consoles (id, project_id, name, connection_type, ssh_host) VALUES ('c', 'p', 'old', 'ssh', 'old.example');",
+        )
+        .unwrap();
+
+        prepare(&conn).unwrap();
+
+        let consoles = load_consoles(&conn, "p").unwrap();
+
+        assert_eq!(consoles.len(), 1);
+        assert_eq!((consoles[0].ssh_host.as_str(), consoles[0].ssh_key_id.as_str()), ("old.example", ""));
+        assert!(consoles[0].quick_commands.is_empty());
+
+        // Повторный запуск — миграции не ломаются на уже добавленных колонках
+        prepare(&conn).unwrap();
+    }
+
+    /// R-DB-05
+    #[test]
+    fn database_file_is_encrypted() {
+        let path = testing::temp_dir("encrypted").join("data.db");
+
+        let conn = open_or_replace(&path).unwrap();
+
+        prepare(&conn).unwrap();
+
+        conn.execute("INSERT INTO settings (key, value) VALUES ('probe', 'PLAINTEXT-MARKER')", []).unwrap();
+
+        drop(conn);
+
+        let bytes = std::fs::read(&path).unwrap();
+
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+        assert!(!bytes.windows(16).any(|w| w == b"PLAINTEXT-MARKER"));
+
+        // Без ключа файл не читается
+        let foreign = Connection::open(&path).unwrap();
+
+        assert!(foreign.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err());
+
+        // С ключом — читается
+        let again = open_encrypted(&path).unwrap().expect("свой файл открывается");
+
+        let value: String = again.query_row("SELECT value FROM settings WHERE key = 'probe'", [], |r| r.get(0)).unwrap();
+
+        assert_eq!(value, "PLAINTEXT-MARKER");
+    }
+
+    /// R-DB-06
+    #[test]
+    fn plaintext_database_is_moved_aside() {
+        let dir = testing::temp_dir("plaintext");
+        let path = dir.join("data.db");
+
+        let plain = Connection::open(&path).unwrap();
+
+        plain.execute_batch("CREATE TABLE old (x TEXT); INSERT INTO old VALUES ('legacy');").unwrap();
+
+        drop(plain);
+
+        let conn = open_or_replace(&path).unwrap();
+
+        assert!(tables(&conn).is_empty());
+
+        let backup = Connection::open(dir.join("data.db.plaintext_backup")).unwrap();
+
+        assert_eq!(ids(&backup, "SELECT x FROM old"), ["legacy"]);
+    }
+
+    /// R-DB-07
+    #[test]
+    fn deleting_parent_cascades_to_children() {
+        let conn = testing::memory_db();
+
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name) VALUES ('w1', 'w1'), ('w2', 'w2');
+             INSERT INTO projects (id, workspace_id, name) VALUES ('p1', 'w1', 'p1'), ('p2', 'w2', 'p2'), ('p3', 'w2', 'p3');
+             INSERT INTO consoles (id, project_id, name) VALUES ('c1', 'p1', 'c1'), ('c2', 'p2', 'c2'), ('c3', 'p3', 'c3');
+             INSERT INTO ai_sessions (id, created_at, updated_at) VALUES ('s1', '', ''), ('s2', '', '');
+             INSERT INTO ai_messages (id, session_id, role, content, created_at) VALUES ('m1', 's1', 'user', 'a', ''), ('m2', 's2', 'user', 'b', '');",
+        )
+        .unwrap();
+
+        conn.execute("DELETE FROM workspaces WHERE id = 'w1'", []).unwrap();
+
+        assert_eq!(ids(&conn, "SELECT id FROM projects ORDER BY id"), ["p2", "p3"]);
+        assert_eq!(ids(&conn, "SELECT id FROM consoles ORDER BY id"), ["c2", "c3"]);
+
+        conn.execute("DELETE FROM projects WHERE id = 'p2'", []).unwrap();
+
+        assert_eq!(ids(&conn, "SELECT id FROM consoles"), ["c3"]);
+
+        conn.execute("DELETE FROM ai_sessions WHERE id = 's1'", []).unwrap();
+
+        assert_eq!(ids(&conn, "SELECT id FROM ai_messages"), ["m2"]);
+    }
+
+    /// R-DB-07 через публичные функции: удалённый воркспейс не всплывает в дереве
+    #[test]
+    fn delete_workspace_removes_whole_subtree() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w1", "p1", "c1");
+        testing::seed_tree("w2", "p2", "c2");
+
+        delete_workspace_cascade("w1").unwrap();
+
+        let tree = load_all_workspaces().unwrap();
+
+        assert_eq!(tree.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w2"]);
+
+        let consoles: i64 = conn().unwrap().query_row("SELECT count(*) FROM consoles", [], |r| r.get(0)).unwrap();
+
+        assert_eq!(consoles, 1);
+    }
+
+    /// R-DB-23
+    #[test]
+    fn deleting_ssh_key_unlinks_only_its_consoles() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c1");
+
+        for (console, key) in [("c1", "k1"), ("c2", "k1"), ("c3", "k2")] {
+            save_console(&ConsoleConfig { ssh_key_id: key.into(), ..testing::ssh_console(console, "p") }).unwrap();
+        }
+
+        for id in ["k1", "k2"] {
+            insert_ssh_key(&SshKeyRecord {
+                id: id.into(),
+                name: id.into(),
+                private_key: "PRIVATE".into(),
+                public_key: "ssh-ed25519 AAAA".into(),
+                created_at: String::new(),
+            })
+            .unwrap();
+        }
+
+        delete_ssh_key("k1").unwrap();
+
+        assert!(get_ssh_key("k1").unwrap().is_none());
+        assert!(get_ssh_key("k2").unwrap().is_some());
+
+        let linked = ids(&conn().unwrap(), "SELECT id || '=' || ssh_key_id FROM consoles ORDER BY id");
+
+        assert_eq!(linked, ["c1=", "c2=", "c3=k2"]);
+    }
+
+    /// R-DB-24
+    #[test]
+    fn security_settings_never_leave_the_database() {
+        let _db = testing::fresh_db();
+
+        set_setting_value("security.passwordHash", "$argon2id$secret").unwrap();
+        set_setting_value("ui.theme", "dracula").unwrap();
+
+        let all = get_all_settings().unwrap();
+
+        assert_eq!(all.get("ui.theme").map(String::as_str), Some("dracula"));
+        assert!(all.keys().all(|k| !k.starts_with("security.")));
+    }
+
+    /// R-DB-21: строка поиска — слова, а не синтаксис FTS5
+    #[test]
+    fn fts_query_quotes_every_word() {
+        assert_eq!(fts_query("nginx reload").as_deref(), Some("\"nginx\"* \"reload\"*"));
+        assert_eq!(fts_query("say \"hi\" -x NEAR(a b) *").as_deref(), Some("\"say\"* \"hi\"* \"-x\"* \"NEAR(a\"* \"b)\"* \"*\"*"));
+        assert_eq!(fts_query("  \"\" "), None);
+    }
+
+    /// R-DB-21
+    #[test]
+    fn wiki_search_survives_special_characters() {
+        let _db = testing::fresh_db();
+
+        let page = |id: &str, title: &str, content: &str| WikiPage {
+            id: id.into(),
+            parent_type: "global".into(),
+            parent_id: "global".into(),
+            title: title.into(),
+            content: content.into(),
+            tags: vec![],
+            pinned: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        upsert_wiki_page(&page("a", "Nginx", "sudo systemctl reload nginx")).unwrap();
+        upsert_wiki_page(&page("b", "Postgres", "pg_dump -Fc mydb")).unwrap();
+
+        let found = |q: &str| search_wiki_fts(q).unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+
+        assert_eq!(found("ngi"), ["a"]);
+        assert_eq!(found("RELOAD nginx"), ["a"]);
+        assert!(found("reload postgres").is_empty());
+
+        for query in ["\"", "-Fc", "pg_dump -", "NEAR", "a OR", "(", "*", "^", "nginx\"", "", "   "] {
+            assert!(search_wiki_fts(query).is_ok(), "поиск {query:?} упал");
+        }
+
+        assert_eq!(found("-Fc"), ["b"]);
+    }
+
+    // ── P1: индекс поиска wiki следует за страницами (R-DB-19, R-DB-22) ──
+
+    fn page(id: &str, title: &str) -> WikiPage {
+        WikiPage {
+            id: id.into(),
+            parent_type: "global".into(),
+            parent_id: "global".into(),
+            title: title.into(),
+            content: String::new(),
+            tags: vec![],
+            pinned: false,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn search(q: &str) -> Vec<String> {
+        search_wiki_fts(q).unwrap().into_iter().map(|p| format!("{}:{}", p.id, p.title)).collect()
+    }
+
+    /// R-DB-19, R-DB-22: правка, удаление и новая страница на освободившемся месте
+    #[test]
+    fn wiki_index_follows_edits_and_deletes() {
+        let _db = testing::fresh_db();
+
+        upsert_wiki_page(&page("a", "alpha")).unwrap();
+        upsert_wiki_page(&page("a", "beta")).unwrap();
+
+        assert!(search("alpha").is_empty());
+        assert_eq!(search("beta"), ["a:beta"]);
+
+        delete_wiki_page_by_id("a").unwrap();
+
+        upsert_wiki_page(&page("b", "gamma")).unwrap();
+
+        assert!(search("alpha").is_empty());
+        assert!(search("beta").is_empty());
+        assert_eq!(search("gamma"), ["b:gamma"]);
+
+        delete_all_wiki_pages().unwrap();
+
+        assert!(search("gamma").is_empty());
+    }
+
+    /// Старая база с накопленным мусором в индексе — правка данных №2 его убирает
+    #[test]
+    fn data_migration_rebuilds_stale_wiki_index() {
+        let conn = Connection::open_in_memory().unwrap();
+
+        conn.execute_batch(SCHEMA).unwrap();
+
+        // Как в старых версиях: запись индекса без страницы и страница без записи
+        conn.execute_batch(
+            "DROP TRIGGER wiki_fts_insert;
+             INSERT INTO wiki_fts(rowid, title, content, tags) VALUES (1, 'ghost', '', '[]');
+             INSERT INTO wiki_pages (rowid, id, parent_type, parent_id, title, created_at, updated_at)
+                 VALUES (1, 'real', 'global', 'global', 'actual', '', '');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+
+        apply_data_migrations(&conn).unwrap();
+
+        let found = |q: &str| ids(&conn, &format!("SELECT wp.id FROM wiki_pages wp JOIN wiki_fts ON wp.rowid = wiki_fts.rowid WHERE wiki_fts MATCH '{q}'"));
+
+        assert!(found("ghost").is_empty());
+        assert_eq!(found("actual"), ["real"]);
+    }
+
+    // ── P1/P2: дерево, быстрые команды, wiki, AI, статистика (docs/TESTING.md) ──
+
+    fn quick(id: &str) -> QuickCommand {
+        QuickCommand {
+            id: id.into(),
+            label: id.into(),
+            command: format!("echo {id}"),
+            description: String::new(),
+            color: String::new(),
+            group: String::new(),
+            confirm: false,
+            run_count: 0,
+            saved_chars: 0,
+        }
+    }
+
+    fn console_ids() -> Vec<String> {
+        ids(&conn().unwrap(), "SELECT id FROM consoles ORDER BY project_id, sort_order, rowid")
+    }
+
+    /// R-DB-08
+    #[test]
+    fn ai_session_delete_and_clear_touch_only_their_messages() {
+        let _db = testing::fresh_db();
+
+        create_ai_session("s1", "one", "openai", "").unwrap();
+        create_ai_session("s2", "two", "openai", "").unwrap();
+
+        for (id, session) in [("m1", "s1"), ("m2", "s1"), ("m3", "s2")] {
+            save_ai_message(id, session, "user", id).unwrap();
+        }
+
+        clear_ai_session_messages("s1").unwrap();
+
+        assert!(load_ai_messages("s1").unwrap().is_empty());
+        assert_eq!(load_ai_messages("s2").unwrap().len(), 1);
+
+        delete_ai_session("s2").unwrap();
+
+        assert!(load_ai_messages("s2").unwrap().is_empty());
+        assert_eq!(load_ai_sessions().unwrap().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1"]);
+    }
+
+    /// R-DB-09
+    #[test]
+    fn tree_loads_in_sort_order() {
+        let _db = testing::fresh_db();
+
+        save_workspace(&Workspace { sort_order: 1, ..testing::workspace("w-second", "b") }).unwrap();
+        save_workspace(&Workspace { sort_order: 0, ..testing::workspace("w-first", "a") }).unwrap();
+        save_project(&Project { sort_order: 1, ..testing::project("p2", "w-first") }).unwrap();
+        save_project(&testing::project("p1", "w-first")).unwrap();
+        save_console(&ConsoleConfig { sort_order: 1, ..testing::ssh_console("c2", "p1") }).unwrap();
+        save_console(&testing::ssh_console("c1", "p1")).unwrap();
+
+        let tree = load_all_workspaces().unwrap();
+
+        assert_eq!(tree.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w-first", "w-second"]);
+        assert_eq!(tree[0].projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1", "p2"]);
+        assert_eq!(tree[0].projects[0].consoles.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1", "c2"]);
+    }
+
+    /// R-DB-10: правка из диалога не трогает порядок, раскрытие, команды и пометку «опасно»
+    #[test]
+    fn field_updates_keep_other_columns() {
+        let _db = testing::fresh_db();
+
+        save_workspace(&Workspace { sort_order: 5, is_expanded: false, ..testing::workspace("w", "old") }).unwrap();
+        save_project(&Project { sort_order: 3, is_danger: true, ..testing::project("p", "w") }).unwrap();
+        save_console(&ConsoleConfig { sort_order: 2, quick_commands: vec![quick("q")], ..testing::ssh_console("c", "p") }).unwrap();
+
+        update_workspace_fields("w", "new", "🚀", "#fff").unwrap();
+
+        update_project_fields(
+            "p",
+            &ProjectFields { name: "P".into(), icon: "x".into(), color: "#000".into(), path: "/srv".into(), default_shell: "zsh".into() },
+        )
+        .unwrap();
+
+        update_console_config_fields("c", &ConsoleFields { name: "C".into(), ssh_host: "new.host".into(), ..Default::default() }).unwrap();
+
+        let ws = &load_all_workspaces().unwrap()[0];
+        let proj = &ws.projects[0];
+        let con = &proj.consoles[0];
+
+        assert_eq!((ws.name.as_str(), ws.sort_order, ws.is_expanded), ("new", 5, false));
+        assert_eq!((proj.path.as_str(), proj.sort_order, proj.is_danger), ("/srv", 3, true));
+        assert_eq!((con.ssh_host.as_str(), con.sort_order, con.quick_commands.len()), ("new.host", 2, 1));
+        assert_eq!(con.ssh_password, "", "пароль из диалога пустой — очищается");
+    }
+
+    /// R-DB-11: JSON-колонки туда и обратно; испорченная — пустое значение, дерево загружается
+    #[test]
+    fn json_columns_roundtrip_and_survive_garbage() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c");
+
+        let env = HashMap::from([("TOKEN".to_string(), "x=y".to_string())]);
+
+        save_console(&ConsoleConfig { env_vars: Some(env.clone()), quick_commands: vec![quick("q")], ..testing::ssh_console("c2", "p") })
+            .unwrap();
+
+        conn().unwrap().execute("UPDATE consoles SET env_vars = '{broken', quick_commands = 'nope' WHERE id = 'c'", []).unwrap();
+        conn().unwrap().execute("UPDATE projects SET env_vars = '[1]' WHERE id = 'p'", []).unwrap();
+
+        let tree = load_all_workspaces().unwrap();
+
+        let consoles = &tree[0].projects[0].consoles;
+
+        assert!(tree[0].projects[0].env_vars.is_empty());
+        assert_eq!((consoles[0].env_vars.clone(), consoles[0].quick_commands.len()), (None, 0));
+        assert_eq!((consoles[1].env_vars.clone(), consoles[1].quick_commands[0].id.as_str()), (Some(env), "q"));
+    }
+
+    /// R-DB-12
+    #[test]
+    fn clone_console_copies_everything_but_identity() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c0");
+
+        save_console(&ConsoleConfig {
+            sort_order: 1,
+            ssh_key_id: "key-1".into(),
+            quick_commands: vec![quick("q")],
+            ..testing::ssh_console("c", "p")
+        })
+        .unwrap();
+
+        let copy = clone_console_by_id("c").unwrap();
+
+        assert_ne!(copy.id, "c");
+        assert_eq!(copy.name, "console c (copy)");
+        assert_eq!(copy.sort_order, 2);
+        assert_eq!((copy.ssh_key_id.as_str(), copy.ssh_password.as_str(), copy.quick_commands.len()), ("key-1", "SECRET-PASSWORD", 1));
+        assert_eq!(console_ids().last(), Some(&copy.id));
+
+        assert!(clone_console_by_id("missing").is_err());
+    }
+
+    /// R-DB-13
+    #[test]
+    fn clone_project_copies_consoles_with_new_ids() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c1");
+
+        save_console(&testing::ssh_console("c2", "p")).unwrap();
+
+        let copy = clone_project_by_id("p").unwrap();
+
+        assert_eq!((copy.name.as_str(), copy.workspace_id.as_str(), copy.sort_order), ("project p (copy)", "w", 1));
+
+        let reloaded = &load_all_workspaces().unwrap()[0].projects[1];
+
+        assert_eq!(reloaded.id, copy.id);
+        assert_eq!(reloaded.consoles.len(), 2);
+        assert!(reloaded.consoles.iter().all(|c| c.project_id == copy.id && c.id != "c1" && c.id != "c2"));
+    }
+
+    /// R-DB-14
+    #[test]
+    fn quick_command_run_counts_only_its_command() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c0");
+
+        save_console(&ConsoleConfig { quick_commands: vec![quick("a"), quick("b")], ..testing::ssh_console("c", "p") }).unwrap();
+
+        record_quick_command_run("c", "b", 10).unwrap();
+
+        let updated = record_quick_command_run("c", "b", 5).unwrap();
+
+        assert_eq!((updated.run_count, updated.saved_chars), (2, 15));
+
+        let commands = &load_all_workspaces().unwrap()[0].projects[0].consoles[1].quick_commands;
+
+        assert_eq!((commands[0].run_count, commands[1].run_count), (0, 2));
+
+        assert!(record_quick_command_run("c", "nope", 1).is_err());
+        assert!(record_quick_command_run("nope", "a", 1).is_err());
+    }
+
+    /// R-DB-28: счётчик под общим замком — запуски из разных вкладок не теряются
+    #[test]
+    fn quick_command_runs_from_many_threads_are_not_lost() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c0");
+
+        save_console(&ConsoleConfig { quick_commands: vec![quick("a")], ..testing::ssh_console("c", "p") }).unwrap();
+
+        let threads: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| (0..100).for_each(|_| { record_quick_command_run("c", "a", 1).unwrap(); })))
+            .collect();
+
+        threads.into_iter().for_each(|t| t.join().unwrap());
+
+        let cmd = &load_all_workspaces().unwrap()[0].projects[0].consoles[1].quick_commands[0];
+
+        assert_eq!((cmd.run_count, cmd.saved_chars), (400, 400));
+    }
+
+    /// R-DB-15, R-DB-16
+    #[test]
+    fn expanded_and_danger_flags() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p", "c");
+
+        set_node_expanded("w", "workspace", false).unwrap();
+        set_node_expanded("p", "project", false).unwrap();
+        set_node_expanded("c", "console", false).unwrap();
+
+        update_node_danger("p", "project", true, "PROD").unwrap();
+        update_node_danger("c", "console", true, "DB").unwrap();
+
+        assert!(update_node_danger("w", "workspace", true, "x").is_err());
+
+        let ws = &load_all_workspaces().unwrap()[0];
+        let proj = &ws.projects[0];
+
+        assert!(!ws.is_expanded && !proj.is_expanded);
+        assert_eq!((proj.is_danger, proj.danger_label.as_str()), (true, "PROD"));
+        assert_eq!((proj.consoles[0].is_danger, proj.consoles[0].danger_label.as_str()), (true, "DB"));
+    }
+
+    /// R-DB-17, R-DB-18
+    #[test]
+    fn reorder_consoles_across_projects() {
+        let _db = testing::fresh_db();
+
+        testing::seed_tree("w", "p1", "a");
+
+        save_project(&testing::project("p2", "w")).unwrap();
+        save_console(&testing::ssh_console("b", "p1")).unwrap();
+        save_console(&testing::ssh_console("x", "p2")).unwrap();
+
+        reorder_nodes(TreeLevel::Console, Some("p2"), &["b".to_string(), "x".to_string()]).unwrap();
+
+        assert_eq!(console_ids(), ["a", "b", "x"]);
+        assert_eq!(ids(&conn().unwrap(), "SELECT project_id FROM consoles WHERE id = 'b'"), ["p2"]);
+
+        reorder_nodes(TreeLevel::Console, Some("p1"), &[]).unwrap();
+
+        assert_eq!(next_sort_order(TreeLevel::Console, "p2").unwrap(), 2);
+        assert_eq!(next_sort_order(TreeLevel::Console, "empty").unwrap(), 0);
+        assert_eq!(next_sort_order(TreeLevel::Workspace, "").unwrap(), 1);
+    }
+
+    /// R-DB-20
+    #[test]
+    fn wiki_pages_of_node_pinned_first_then_fresh() {
+        let _db = testing::fresh_db();
+
+        let page = |id: &str, parent: &str, pinned: bool, updated: &str| WikiPage {
+            id: id.into(),
+            parent_type: "console".into(),
+            parent_id: parent.into(),
+            title: id.into(),
+            content: String::new(),
+            tags: vec!["t".into()],
+            pinned,
+            created_at: String::new(),
+            updated_at: updated.into(),
+        };
+
+        upsert_wiki_page(&page("old", "c", false, "2026-01-01")).unwrap();
+        upsert_wiki_page(&page("new", "c", false, "2026-12-01")).unwrap();
+        upsert_wiki_page(&page("pin", "c", true, "2025-01-01")).unwrap();
+        upsert_wiki_page(&page("other", "c2", true, "2026-12-09")).unwrap();
+
+        let pages = load_wiki_pages("console", "c").unwrap();
+
+        assert_eq!(pages.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["pin", "new", "old"]);
+        assert_eq!(pages[0].tags, ["t"]);
+    }
+
+    fn usage(day: &str, hour: i64, metric: &str, value: i64) -> UsageStat {
+        UsageStat { day: day.into(), hour, console_id: "c".into(), project_id: "p".into(), metric: metric.into(), value }
+    }
+
+    /// R-DB-25, R-DB-26
+    #[test]
+    fn usage_stats_sum_skip_garbage_and_expire() {
+        let _db = testing::fresh_db();
+
+        let today = now_local("%Y-%m-%d");
+        let old = (chrono::Local::now() - chrono::Duration::days(40)).format("%Y-%m-%d").to_string();
+
+        record_usage_stats(&[
+            usage(&today, 10, "input", 5),
+            usage(&today, 10, "input", 7),
+            usage(&today, 24, "input", 1),
+            usage(&today, -1, "input", 1),
+            usage("2026-1-1", 1, "input", 1),
+            usage(&today, 11, "input", 0),
+            usage(&today, 11, "", 3),
+            usage(&old, 9, "input", 2),
+        ])
+        .unwrap();
+
+        // Старое удаляется при чтении
+        let stats = get_usage_stats("2000-01-01").unwrap();
+
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].hour, stats[0].value), (10, 12));
+
+        assert!(get_usage_stats("2999-01-01").unwrap().is_empty());
+
+        clear_usage_stats().unwrap();
+
+        assert!(get_usage_stats("2000-01-01").unwrap().is_empty());
+    }
+
+    /// R-DB-27: сообщения — в порядке записи, даже в одну миллисекунду; сессия поднимается наверх
+    #[test]
+    fn ai_messages_keep_order_and_bump_session() {
+        let _db = testing::fresh_db();
+
+        create_ai_session("s1", "one", "openai", "").unwrap();
+        create_ai_session("s2", "two", "openai", "").unwrap();
+
+        conn().unwrap().execute("UPDATE ai_sessions SET updated_at = '2000-01-01'", []).unwrap();
+
+        for i in 0..50 {
+            save_ai_message(&format!("m{i:02}"), "s1", "user", &i.to_string()).unwrap();
+        }
+
+        let order: Vec<String> = load_ai_messages("s1").unwrap().into_iter().map(|m| m.id).collect();
+
+        assert_eq!(order, (0..50).map(|i| format!("m{i:02}")).collect::<Vec<_>>());
+        assert_eq!(load_ai_sessions().unwrap()[0].id, "s1");
+
+        update_ai_message_content("m00", "edited").unwrap();
+
+        assert_eq!(load_ai_messages("s1").unwrap()[0].content, "edited");
     }
 }

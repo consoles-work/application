@@ -7,7 +7,12 @@ on:
   workflow_dispatch:  # или вручную через GitHub UI → Actions → Run workflow
 
 jobs:
+  # Релиз не собирается с красными тестами
+  tests:
+    uses: ./.github/workflows/test.yml
+
   build:
+    needs: tests
     strategy:
       fail-fast: false
       matrix:

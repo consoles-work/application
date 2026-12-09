@@ -78,6 +78,11 @@ export function buildSshTarget(c: Pick<ConsoleConfig, "sshHost" | "sshUser">): s
  * если её собственный на сервере уже отозван. С ним — только ключ из `-i`
  * (passphrase через агент работает: агент отдаёт тот же ключ). Если
  * IdentitiesOnly задан в доп. аргументах — решает пользователь.
+ *
+ * Строка выполняется через `sh -c`, а хост, пользователь и путь к ключу могли
+ * прийти из чужого импортированного `.dchub`: они экранируются для шелла, а
+ * перед адресом стоит `--` — хост вида `-oProxyCommand=…` не станет опцией ssh.
+ * Доп. аргументы — как есть: это кусок команды, который пишет сам пользователь.
  */
 export function buildSshCommand(
   c: Pick<ConsoleConfig, "sshHost" | "sshPort" | "sshUser" | "sshKeyPath" | "sshExtraArgs" | "sshKeyId">,
@@ -88,14 +93,16 @@ export function buildSshCommand(
   const identity = c.sshKeyId ? storedKey?.publicKeyPath ?? "" : c.sshKeyPath;
 
   const onlyOwnKey = Boolean(identity) && !/IdentitiesOnly/i.test(c.sshExtraArgs ?? "");
+  const target = buildSshTarget(c);
 
   const parts = [
     "ssh -o StrictHostKeyChecking=accept-new",
     onlyOwnKey && "-o IdentitiesOnly=yes",
     port !== 22 && `-p ${port}`,
-    identity && `-i "${identity}"`,
+    identity && `-i ${shellQuote(identity)}`,
     c.sshExtraArgs,
-    buildSshTarget(c),
+    target && "--",
+    target && shellQuote(target),
   ];
 
   return parts.filter(Boolean).join(" ");
@@ -143,4 +150,13 @@ export function buildConnectionString(
     default:
       return buildSshCommand(c);
   }
+}
+
+// ── Детали ──
+
+/** Слово для `sh -c`: обычное — как есть, со спецсимволами — в одинарных кавычках */
+function shellQuote(word: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(word)) return word;
+
+  return `'${word.replace(/'/g, `'\\''`)}'`;
 }
