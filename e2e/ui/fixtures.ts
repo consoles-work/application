@@ -9,9 +9,11 @@ export interface Seed {
   password?: string;
 }
 
-/** Открыть приложение с этими данными в «базе» */
+/** Открыть приложение с этими данными в «базе»; сценарии написаны по-русски — язык русский, если seed не задал другой */
 export async function openApp(page: Page, seed: Seed = {}) {
-  const db = { workspaces: [], settings: {}, wiki: [], aiSessions: [], aiMessages: [], password: "", files: {}, ...seed };
+  const settings = { "ui.language": "ru", ...seed.settings };
+
+  const db = { workspaces: [], wiki: [], aiSessions: [], aiMessages: [], password: "", files: {}, ...seed, settings };
 
   await page.addInitScript((data) => {
     (window as unknown as { __E2E_SEED__: unknown }).__E2E_SEED__ = data;

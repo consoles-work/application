@@ -6,6 +6,9 @@ import zh from "../locales/zh.json";
 import fr from "../locales/fr.json";
 import kk from "../locales/kk.json";
 
+/** Язык, пока пользователь не выбрал свой в настройках (`ui.language` нет) */
+export const DEFAULT_LANGUAGE = "en";
+
 i18n.use(initReactI18next).init({
   resources: {
     ru: { translation: ru },
@@ -14,8 +17,8 @@ i18n.use(initReactI18next).init({
     fr: { translation: fr },
     kk: { translation: kk },
   },
-  lng: "ru",
-  fallbackLng: "ru",
+  lng: DEFAULT_LANGUAGE,
+  fallbackLng: DEFAULT_LANGUAGE,
   interpolation: {
     escapeValue: false,
   },

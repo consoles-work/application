@@ -7,7 +7,7 @@
 //
 // install — при старте:
 //  1. Трей: «Открыть» и «Выход»; клик по иконке показывает окно. Надписи —
-//     на языке интерфейса.
+//     на языке интерфейса (не выбран — английский, как у фронта).
 //  2. Меню приложения macOS: «О программе» открывает свой диалог со ссылками
 //     (штатный показывает только текст); Cmd+Q идёт через подтверждение выхода
 //     (штатный пункт завершает процесс напрямую, минуя приложение).
@@ -33,6 +33,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Window, WindowEvent};
 const MAIN_WINDOW: &str = "main";
 const TYPING_WINDOW: &str = "typing";
 const TRAY_ID: &str = "main_tray";
+/// Язык надписей, пока пользователь не выбрал свой (`ui.language` нет) — как `DEFAULT_LANGUAGE` во фронте
+const DEFAULT_LANGUAGE: &str = "en";
 
 /// Диалог выхода уже на экране
 static QUIT_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -42,7 +44,7 @@ static QUIT_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
 // ══════════════════════════════════════════════
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
-    let lang = crate::db::get_setting_str("ui.language", "ru");
+    let lang = crate::db::get_setting_str("ui.language", DEFAULT_LANGUAGE);
 
     // 1. Трей.
     let icon = app.default_window_icon().expect("иконка приложения встроена в бандл").clone();
@@ -146,7 +148,7 @@ pub fn confirm_quit(app: &AppHandle) {
         return;
     }
 
-    let (title, text, yes, no) = quit_dialog_labels(&crate::db::get_setting_str("ui.language", "ru"));
+    let (title, text, yes, no) = quit_dialog_labels(&crate::db::get_setting_str("ui.language", DEFAULT_LANGUAGE));
 
     let dialog = app
         .dialog()
@@ -246,33 +248,33 @@ fn show_about(app: &AppHandle) {
 /// (открыть, выйти) — трей и пункт выхода в меню приложения
 fn tray_labels(lang: &str) -> (&'static str, &'static str) {
     match lang {
-        "en" => ("Open Consoles.work", "Quit"),
+        "ru" => ("Открыть Consoles.work", "Выход"),
         "zh" => ("打开 Consoles.work", "退出"),
         "fr" => ("Ouvrir Consoles.work", "Quitter"),
         "kk" => ("Consoles.work ашу", "Шығу"),
-        _    => ("Открыть Consoles.work", "Выход"),
+        _    => ("Open Consoles.work", "Quit"),
     }
 }
 
 #[cfg(target_os = "macos")]
 fn about_label(lang: &str) -> &'static str {
     match lang {
-        "en" => "About Consoles.work",
+        "ru" => "О программе Consoles.work",
         "zh" => "关于 Consoles.work",
         "fr" => "À propos de Consoles.work",
         "kk" => "Consoles.work туралы",
-        _    => "О программе Consoles.work",
+        _    => "About Consoles.work",
     }
 }
 
 /// (заголовок, текст, «выйти», «отмена»)
 fn quit_dialog_labels(lang: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     match lang {
-        "en" => ("Quit", "Are you sure you want to quit?\nAll open terminal sessions will be closed.", "Quit", "Cancel"),
+        "ru" => ("Выход", "Вы уверены, что хотите выйти?\nВсе открытые терминальные сессии будут закрыты.", "Выйти", "Отмена"),
         "zh" => ("退出", "确定要退出吗？\n所有打开的终端会话都将关闭。", "退出", "取消"),
         "fr" => ("Quitter", "Voulez-vous vraiment quitter ?\nToutes les sessions de terminal ouvertes seront fermées.", "Quitter", "Annuler"),
         "kk" => ("Шығу", "Шығуға сенімдісіз бе?\nБарлық ашық терминал сессиялары жабылады.", "Шығу", "Болдырмау"),
-        _    => ("Выход", "Вы уверены, что хотите выйти?\nВсе открытые терминальные сессии будут закрыты.", "Выйти", "Отмена"),
+        _    => ("Quit", "Are you sure you want to quit?\nAll open terminal sessions will be closed.", "Quit", "Cancel"),
     }
 }
 
@@ -282,7 +284,7 @@ mod tests {
 
     const LANGS: [&str; 5] = ["ru", "en", "zh", "fr", "kk"];
 
-    /// R-APP-01: подписи трея и диалога выхода есть на всех языках; неизвестный язык — русский, как интерфейс по умолчанию
+    /// R-APP-01: подписи трея и диалога выхода есть на всех языках; язык не выбран или неизвестен — английский, как интерфейс по умолчанию
     #[test]
     fn labels_for_every_language() {
         for lang in LANGS {
@@ -296,8 +298,9 @@ mod tests {
 
         assert_eq!(distinct.len(), LANGS.len(), "у каждого языка свои подписи");
 
-        assert_eq!(tray_labels("de"), tray_labels("ru"));
-        assert_eq!(quit_dialog_labels(""), quit_dialog_labels("ru"));
+        assert_eq!(DEFAULT_LANGUAGE, "en");
+        assert_eq!(tray_labels("de"), tray_labels("en"));
+        assert_eq!(quit_dialog_labels(""), quit_dialog_labels("en"));
     }
 
     #[cfg(target_os = "macos")]

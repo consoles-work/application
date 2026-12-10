@@ -15,7 +15,7 @@ import { loadAllWorkspaces, getSettings, loadAiSessions, createAiSession, isPass
 import { applyTheme, applyUiScale, showTheme, visibleThemeId } from "./lib/themes";
 import { findConsole } from "./lib/tree";
 import { useTranslation } from "react-i18next";
-import i18n from "./lib/i18n";
+import i18n, { DEFAULT_LANGUAGE } from "./lib/i18n";
 
 // ══════════════════════════════════════
 // App — корневой компонент: гейт пароля на вход
@@ -51,7 +51,7 @@ function App() {
       .then((s) => {
         applyTheme(s["ui.theme"] ?? "dark");
         applyUiScale(s["ui.scale"]);
-        i18n.changeLanguage(s["ui.language"] ?? "ru");
+        i18n.changeLanguage(s["ui.language"] ?? DEFAULT_LANGUAGE);
       })
       .catch((e) => console.warn("settings for lock screen", e));
 
@@ -148,7 +148,7 @@ function MainApp() {
         setSettings(s);
         setSettingsLoaded(true);
 
-        i18n.changeLanguage(s["ui.language"] ?? "ru");
+        i18n.changeLanguage(s["ui.language"] ?? DEFAULT_LANGUAGE);
 
         restoreLayout(s);
       })

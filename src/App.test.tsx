@@ -1,9 +1,10 @@
-// Корень приложения: пароль на входе, загрузка данных, горячие клавиши (docs/TESTING.md, F-UI-02, F-UI-18)
+// Корень приложения: пароль на входе, загрузка данных, язык по умолчанию, горячие клавиши (docs/TESTING.md, F-UI-02, F-UI-18, F-UI-21)
 // Панели (Layout) и окно настроек заменены заглушками — их проверяют свои тесты
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
+import i18n, { DEFAULT_LANGUAGE } from "./lib/i18n";
 import { useAppStore } from "./stores/appStore";
 import { project, sshConsole, sshReport, workspace } from "./test/fixtures";
 import { callsOf, fakeBackend, type Handler, type IpcCall } from "./test/ipc";
@@ -20,7 +21,7 @@ function setup(handlers: Record<string, Handler | unknown> = {}): IpcCall[] {
   useAppStore.setState(initial, true);
 
   return fakeBackend({
-    get_settings: { "ui.theme": "nord", "ui.showWikiPanel": "false", "ui.treePanelWidth": "9999" },
+    get_settings: { "ui.language": "ru", "ui.theme": "nord", "ui.showWikiPanel": "false", "ui.treePanelWidth": "9999" },
     is_password_set: false,
     verify_password: ({ password }: Record<string, unknown>) => password === "right",
     load_workspaces: [workspace({ projects: [project({ consoles: [sshConsole({ id: "c1", name: "one" }), sshConsole({ id: "c2", name: "two" })] })] })],
@@ -77,6 +78,27 @@ describe("вход", () => {
     expect(document.documentElement.dataset.theme).toBe("nord");
     expect(store().showWikiPanel).toBe(false);
     expect(store().treePanelWidth).toBe(280);
+  });
+});
+
+// F-UI-21: язык в настройках не выбран (первый запуск) — английский; выбранный — остаётся
+describe("язык интерфейса", () => {
+  it("первый запуск: языка в настройках нет — экран входа и приложение на английском", async () => {
+    setup({ get_settings: {}, is_password_set: true });
+
+    render(<App />);
+
+    expect(DEFAULT_LANGUAGE).toBe("en");
+    expect(await screen.findByPlaceholderText("Password")).toBeInTheDocument();
+    expect(i18n.language).toBe("en");
+  });
+
+  it("язык выбран в настройках — он и остаётся", async () => {
+    setup({ get_settings: { "ui.language": "fr" }, is_password_set: true });
+
+    render(<App />);
+
+    await waitFor(() => expect(i18n.language).toBe("fr"));
   });
 });
 

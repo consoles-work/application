@@ -5,7 +5,7 @@ import { getSettings, setSetting } from "../../lib/tauriCommands";
 import { applyTheme, applyUiScale } from "../../lib/themes";
 import { setUsageEnabled } from "../../lib/usageStats";
 import { startTypingStats } from "../../lib/typing/typingStats";
-import i18n from "../../lib/i18n";
+import i18n, { DEFAULT_LANGUAGE } from "../../lib/i18n";
 import { PracticeView } from "./PracticeView";
 import { DojoView } from "./DojoView";
 
@@ -37,7 +37,7 @@ export function TypingWindow() {
         .then((s) => {
           applyTheme(s["ui.theme"] ?? "dark");
           applyUiScale(s["ui.scale"]);
-          i18n.changeLanguage(s["ui.language"] ?? "ru");
+          i18n.changeLanguage(s["ui.language"] ?? DEFAULT_LANGUAGE);
           setUsageEnabled(s["stats.enabled"] !== "false");
           setSettings(s);
         })

@@ -7,7 +7,7 @@ import { clearUsageStats, getDbInfo, setSetting, isPasswordSet, setPassword, ena
 import type { DbInfo } from "../lib/tauriCommands";
 import { THEMES, UI_SCALES, type AppTheme } from "../lib/themes";
 import { useTranslation } from "react-i18next";
-import i18n from "../lib/i18n";
+import i18n, { DEFAULT_LANGUAGE } from "../lib/i18n";
 import { AI_PROVIDERS, getProvider, streamCompletion } from "../lib/aiProviders";
 import { APP_NAME, APP_VERSION } from "../lib/appInfo";
 import { useThemePreview } from "../hooks/useThemePreview";
@@ -781,7 +781,7 @@ function InterfaceTab({
             <button
               key={lang}
               className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
-                (settings["ui.language"] ?? "ru") === lang
+                (settings["ui.language"] ?? DEFAULT_LANGUAGE) === lang
                   ? CHOICE_ON
                   : CHOICE_OFF
               }`}

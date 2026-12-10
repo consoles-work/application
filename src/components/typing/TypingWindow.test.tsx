@@ -11,7 +11,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance", "Date"] });
 
   calls = fakeBackend({
-    get_settings: { "typing.muted": "true", "typing.practice": JSON.stringify({ mode: "english", submode: "standard", duration: 30 }) },
+    get_settings: { "ui.language": "ru", "typing.muted": "true", "typing.practice": JSON.stringify({ mode: "english", submode: "standard", duration: 30 }) },
     set_setting: null,
     record_usage_stats: null,
   });

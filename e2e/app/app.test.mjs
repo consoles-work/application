@@ -83,6 +83,21 @@ test("E2E-APP-01: приложение стартует, база зашифро
   assert.notEqual(readFileSync(db).subarray(0, 15).toString(), "SQLite format 3", "база не зашифрована");
 });
 
+// Первый запуск — на английском; дальше сценарии идут на русском, выбранном в настройках
+test("E2E-APP-08: первый запуск на английском, выбранный язык сохраняется", async () => {
+  await app.find("[title='Create Workspace']");
+
+  await app.click("[title='Settings (Cmd+,)']");
+
+  await app.clickElement(await app.byText("Interface", "button"));
+
+  await app.clickElement(await app.byText("🇷🇺 Русский", "button"));
+
+  await app.clickElement(await app.byText("✕", "button"));
+
+  await app.find("[title='Создать Workspace']");
+});
+
 test("E2E-APP-02/03: локальная консоль — локаль UTF-8, тип терминала, папка проекта", async () => {
   await app.click("[title='Создать Workspace']");
 
