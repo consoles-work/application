@@ -542,4 +542,4 @@ usage_stats (day, hour, console_id, project_id, metric, value — статист
 
 ## Лицензия
 
-MIT
+[MIT](LICENSE). Тренажёр печати — порт [TapType](https://github.com/rhymezip/TapType) (MIT), его лицензия — `src/lib/typing/data/LICENSE`.

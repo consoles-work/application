@@ -49,7 +49,7 @@ E2E-APP-06 (нативный диалог выбора файла), E2E-UI-09 (�
 
 Ещё готово (этап E): `src/lib/typing/typing.test.ts` (F-TY), `src/lib/usageStats.test.ts`
 (F-US, fake timers), `src/lib/look.test.ts` (F-TH, F-WC, F-CI, F-AP), `src/test/project.test.ts`
-(F-STAT-05, 06, 08, 09), `src/App.test.tsx` (F-UI-18), `SettingsDialog`, `AiPanel`, `StatsDialog`,
+(F-STAT-05, 06, 08, 09, 10), `src/App.test.tsx` (F-UI-18), `SettingsDialog`, `AiPanel`, `StatsDialog`,
 `Search` (палитра и поиск по wiki), `typing/TypingWindow` — F-UI-07, 12, 15, 17, 19, 20;
 `app_shell.rs` — R-APP-01.
 
@@ -476,6 +476,7 @@ dev-ключ. В CI ключ **не задавать** — тесты не до�
 | F-STAT-07 ✅ | `tsc --noEmit` (приложение и тесты), `cargo clippy --all-targets -- -D warnings` — в CI. `cargo fmt --check` — не вводится: `rustfmt.toml` нет, код выровнен вручную |
 | F-STAT-08 ✅ | CSP в `tauri.conf.json` разрешает только нужные хосты (`api.openai.com`, `api.anthropic.com`, localhost для Ollama) — снимок |
 | F-STAT-09 ✅ | Capabilities: у окна `typing` только `core:default` (не получило прав главного окна) |
+| F-STAT-10 ✅ | Размер файлов: код от 800 строк (без тестов внутри `.rs`) не растёт — потолки в `CEILINGS`, `src/test/project.test.ts` |
 
 ---
 

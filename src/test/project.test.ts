@@ -1,6 +1,6 @@
-// Проект целиком: версии, CSP, права окон (docs/TESTING.md, F-STAT-05…09)
+// Проект целиком: версии, CSP, права окон, размер файлов (docs/TESTING.md, F-STAT-05…10)
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -52,6 +52,45 @@ describe("версии", () => {
     }
   });
 });
+
+// Порог: новый код — в новый модуль, а не в самый большой файл. Тесты внутри .rs не считаются.
+const LIMIT = 800;
+
+// Уже больше порога: расти нельзя. Разрезал файл — снизь потолок или убери строку.
+const CEILINGS: Record<string, number> = {
+  "src/components/TerminalPanel.tsx": 1400,
+  "src-tauri/src/db.rs": 1200,
+  "src/components/SshKeysDialog.tsx": 1150,
+  "src/components/SettingsDialog.tsx": 1100,
+  "src-tauri/src/ssh_keys.rs": 1000,
+  "src/components/TreePanel.tsx": 850,
+};
+
+describe("размер файлов", () => {
+  const sizes = Object.fromEntries([...codeFiles("src", /\.tsx?$/), ...codeFiles("src-tauri/src", /\.rs$/)].map((f) => [f, codeLines(f)]));
+
+  // F-STAT-10
+  it("ни один файл кода не перерос свой потолок", () => {
+    const tooBig = Object.entries(sizes).filter(([f, n]) => n > (CEILINGS[f] ?? LIMIT));
+
+    expect(Object.keys(sizes).length).toBeGreaterThan(50);
+    expect(tooBig, "вынеси часть в отдельный модуль").toEqual([]);
+  });
+
+  it("в списке исключений только файлы, которые всё ещё больше порога", () => {
+    expect(Object.keys(CEILINGS).filter((f) => !((sizes[f] ?? 0) > LIMIT))).toEqual([]);
+  });
+});
+
+function codeFiles(dir: string, ext: RegExp): string[] {
+  return readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf-8" })
+    .map((f) => `${dir}/${f.replace(/\\/g, "/")}`)
+    .filter((f) => ext.test(f) && !/\.test\.tsx?$/.test(f));
+}
+
+function codeLines(path: string): number {
+  return read(path).split(/^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod /m)[0].trimEnd().split("\n").length;
+}
 
 describe("безопасность окна", () => {
   // F-STAT-08: фронт ходит только туда, куда нужно AI-провайдерам

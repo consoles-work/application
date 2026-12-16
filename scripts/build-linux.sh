@@ -11,9 +11,13 @@ docker build \
     -t "$IMAGE_NAME" \
     "$PROJECT_DIR"
 
+# Свои node_modules в томе Docker: иначе npm install в контейнере
+# заменяет нативные пакеты хоста (Tauri CLI, esbuild) Linux-версиями,
+# и npm run tauri build на macOS падает с "Cannot find native binding".
 echo "==> Running Linux build..."
 docker run --rm \
     -v "$PROJECT_DIR:/app" \
+    -v "devconsole-hub-linux-node-modules:/app/node_modules" \
     -v "devconsole-hub-cargo-registry:/root/.cargo/registry" \
     -v "devconsole-hub-cargo-git:/root/.cargo/git" \
     -v "devconsole-hub-target:/app/src-tauri/target" \

@@ -3,6 +3,7 @@ name = "consoles-work"
 version = "0.2.0"
 description = "Multi-project terminal manager with integrated knowledge base"
 authors = ["consoles.work"]
+license = "MIT"
 edition = "2021"
 
 [lib]
