@@ -9,8 +9,14 @@ export interface Seed {
   password?: string;
 }
 
+/** Ответ сайта /app/v1/info по умолчанию: обновлений и уведомлений нет */
+const SERVER_INFO = { app: { version: "0.0.1", download_url: "https://example.com/dl", changelog_url: "https://example.com/log" }, donate: null };
+
 /** Открыть приложение с этими данными в «базе»; сценарии написаны по-русски — язык русский, если seed не задал другой */
-export async function openApp(page: Page, seed: Seed = {}) {
+export async function openApp(page: Page, seed: Seed = {}, serverInfo: unknown = SERVER_INFO) {
+  // Настоящий сайт сценарии не трогают
+  await page.route("https://consoles.work/**", (route) => route.fulfill({ json: serverInfo, headers: { "Access-Control-Allow-Origin": "*" } }));
+
   const settings = { "ui.language": "ru", ...seed.settings };
 
   const db = { workspaces: [], wiki: [], aiSessions: [], aiMessages: [], password: "", files: {}, ...seed, settings };

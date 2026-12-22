@@ -1,4 +1,4 @@
-// Корень приложения: пароль на входе, загрузка данных, язык по умолчанию, горячие клавиши (docs/TESTING.md, F-UI-02, F-UI-18, F-UI-21)
+// Корень приложения: пароль на входе, загрузка данных, язык по умолчанию, горячие клавиши (docs/TESTING.md, F-UI-02, F-UI-18, F-UI-21, F-UI-24)
 // Панели (Layout) и окно настроек заменены заглушками — их проверяют свои тесты
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -99,6 +99,35 @@ describe("язык интерфейса", () => {
     render(<App />);
 
     await waitFor(() => expect(i18n.language).toBe("fr"));
+  });
+});
+
+// F-UI-24: запрос к сайту — только после загрузки настроек и если он не выключен
+describe("уведомления с сайта", () => {
+  it("включены по умолчанию — сайт спрашивается при запуске", async () => {
+    const request = vi.spyOn(globalThis, "fetch");
+
+    setup();
+
+    render(<App />);
+
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    request.mockRestore();
+  });
+
+  it("выключены в настройках — запросов нет", async () => {
+    const request = vi.spyOn(globalThis, "fetch");
+
+    setup({ get_settings: { "ui.language": "ru", "notices.enabled": "false" } });
+
+    render(<App />);
+
+    await waitFor(() => expect(store().settings["notices.enabled"]).toBe("false"));
+
+    expect(request).not.toHaveBeenCalled();
+
+    request.mockRestore();
   });
 });
 

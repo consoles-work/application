@@ -231,6 +231,8 @@
     "agentsBinNotFound": "claude binary not found — set the path manually",
     "agentsClaudeCliNote": "Local engine: the claude binary runs as a subprocess on your own subscription. No API key needed. Tools and external MCP servers are disabled.",
     "tabSecurity": "Security",
+    "notices": "Notifications from consoles.work",
+    "noticesNote": "News and important messages about the app. A public file is requested from the website at startup and every 6 hours; no data about you or your consoles is sent.",
     "statsEnabled": "Usage statistics",
     "statsNote": "Working time, terminal input, quick commands, typing trainer — stored locally for 30 days. 📊 button in the title bar.",
     "tabQuick": "Quick commands"
@@ -554,7 +556,23 @@
     "version": "version {{version}}",
     "description": "Multi-project terminal manager with a built-in knowledge base and AI assistant.",
     "site": "Website",
-    "github": "Source code on GitHub"
+    "github": "Source code on GitHub",
+    "checking": "Checking for updates…",
+    "checkFailed": "Could not check for updates",
+    "retry": "Retry",
+    "upToDate": "You have the latest version",
+    "update": "Version {{version}} is available",
+    "download": "Download",
+    "changelog": "What's new",
+    "donate": "Support development",
+    "copyAddress": "Copy address",
+    "qrCode": "Address QR code",
+    "addressCopied": "Address copied",
+    "copyFailed": "Could not copy: {{error}}"
+  },
+  "notices": {
+    "more": "Learn more",
+    "close": "Close"
   },
   "sshKeys": {
     "title": "SSH keys",

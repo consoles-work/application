@@ -18,6 +18,9 @@ HTMLCanvasElement.prototype.getContext = () => null;
 // И прокрутки к элементу (лента AI-чата) — в тестах она ничего не делает
 Element.prototype.scrollIntoView = () => {};
 
+// Тесты не ходят в сеть: кому нужен ответ сервера, подставляет его сам (vi.stubGlobal)
+globalThis.fetch = () => Promise.reject(new Error("сеть в тестах отключена"));
+
 beforeEach(async () => {
   await i18n.changeLanguage("ru");
 });

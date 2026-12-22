@@ -8,12 +8,14 @@ import { LockScreen } from "./components/LockScreen";
 import { StatsDialog } from "./components/StatsDialog";
 import { SshKeysDialog, quickSshAudit } from "./components/SshKeysDialog";
 import { AboutDialog } from "./components/AboutDialog";
+import { ServerNotices } from "./components/ServerNotices";
 import { listen } from "@tauri-apps/api/event";
 import { startUsageTracking, setUsageEnabled, setUsagePaused } from "./lib/usageStats";
 import { useAppStore } from "./stores/appStore";
 import { loadAllWorkspaces, getSettings, loadAiSessions, createAiSession, isPasswordSet, listStoredSshKeys } from "./lib/tauriCommands";
 import { applyTheme, applyUiScale, showTheme, visibleThemeId } from "./lib/themes";
 import { findConsole } from "./lib/tree";
+import { NOTICES_ENABLED_KEY } from "./lib/serverInfo";
 import { useTranslation } from "react-i18next";
 import i18n, { DEFAULT_LANGUAGE } from "./lib/i18n";
 
@@ -101,7 +103,8 @@ function App() {
 //     у кнопки в заголовке, окно не открывается. Дерево не загрузилось — тост.
 //  2. AI-чаты; нет ни одного — создаётся первый.
 //  3. Настройки: тема, масштаб, язык, видимость и ширина панелей. До их загрузки
-//     статистика не собирается — неизвестно, включена ли она.
+//     статистика не собирается и уведомления с сайта не запрашиваются —
+//     неизвестно, включены ли они.
 // Всё время: глобальные горячие клавиши, без системного меню WebKit по ПКМ,
 // без автокоррекции в полях ввода.
 
@@ -118,6 +121,9 @@ function MainApp() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const statsEnabled = settingsLoaded && settings["stats.enabled"] !== "false";
+
+  // Уведомления с сайта (по умолчанию включены)
+  const noticesEnabled = settingsLoaded && settings[NOTICES_ENABLED_KEY] !== "false";
 
   useEffect(() => {
     // 1. Дерево, ключи хранилища и индикатор SSH. Ключи не загрузились — аудит
@@ -226,6 +232,7 @@ function MainApp() {
         sshKeysAlert={sshCritical}
       />
       <ToastContainer />
+      {noticesEnabled && <ServerNotices />}
       {showPalette && <CommandPalette onClose={() => setShowPalette(false)} />}
       {showGlobalSearch && <GlobalSearch onClose={() => setShowGlobalSearch(false)} />}
       {settingsDialog && (

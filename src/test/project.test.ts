@@ -93,15 +93,15 @@ function codeLines(path: string): number {
 }
 
 describe("безопасность окна", () => {
-  // F-STAT-08: фронт ходит только туда, куда нужно AI-провайдерам
-  it("CSP: только свои ресурсы, OpenAI, Anthropic и локальная Ollama; без unsafe-eval", () => {
+  // F-STAT-08: фронт ходит только к AI-провайдерам и на свой сайт (версия, кошелёк, уведомления)
+  it("CSP: только свои ресурсы, OpenAI, Anthropic, локальная Ollama и consoles.work; без unsafe-eval", () => {
     const csp: string = JSON.parse(read("src-tauri/tauri.conf.json")).app.security.csp;
 
     const directives = Object.fromEntries(csp.split(";").map((d) => d.trim().split(/\s+/)).map(([k, ...v]) => [k, v]));
 
     expect(directives["default-src"]).toEqual(["'self'"]);
     expect(directives["script-src"]).toEqual(["'self'"]);
-    expect(directives["connect-src"].sort()).toEqual(["'self'", "http://localhost:11434", "https://api.anthropic.com", "https://api.openai.com"].sort());
+    expect(directives["connect-src"].sort()).toEqual(["'self'", "http://localhost:11434", "https://api.anthropic.com", "https://api.openai.com", "https://consoles.work"].sort());
     expect(csp).not.toContain("unsafe-eval");
   });
 

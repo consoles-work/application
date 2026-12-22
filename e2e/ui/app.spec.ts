@@ -152,6 +152,44 @@ test("E2E-UI-07: пароль на вход — включить, перезап
   await expect(treeRow(page, "web")).toBeVisible();
 });
 
+test("E2E-UI-10: сведения с сайта — уведомление закрывается навсегда, в «О программе» новая версия и кошелёк", async ({ page }) => {
+  const info = {
+    app: { version: "99.0.0", download_url: "https://example.com/dl", changelog_url: "https://example.com/log" },
+    donate: { address: "TC81D5STPSxtYyWg13vb95ozJviLoveyoU", network: "TRC20", currencies: ["USDT", "TRX"] },
+    notices: [{ id: "n1", title: { ru: "Важная новость", en: "News" }, text: { ru: "Текст новости" }, url: "https://example.com/news" }],
+  };
+
+  await openApp(page, {}, info);
+
+  await expect(page.getByText("Важная новость")).toBeVisible();
+
+  await page.getByRole("status").getByTitle("Закрыть").click();
+
+  await expect(page.getByText("Важная новость")).toBeHidden();
+
+  // После перезапуска ответ сайта пришёл, но закрытое не вернулось
+  const answered = page.waitForResponse("https://consoles.work/app/v1/info");
+
+  await page.reload();
+
+  await answered;
+
+  await page.getByTitle(/Cmd\+,/).click();
+  await page.getByText("Интерфейс", { exact: true }).click();
+  await page.getByRole("button", { name: "О программе" }).click();
+
+  await expect(page.getByText("Доступна версия 99.0.0")).toBeVisible();
+  await expect(page.getByText(info.donate.address)).toBeVisible();
+
+  // Самое низкое окно приложения (minHeight): QR прокручивается в видимую часть целиком
+  await page.setViewportSize({ width: 800, height: 600 });
+
+  await page.getByTitle("QR-код адреса").click();
+
+  await expect(page.getByRole("img", { name: "QR-код адреса" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Важная новость")).toBeHidden();
+});
+
 const LOCALE_SECTIONS = Object.keys(JSON.parse(readFileSync(new URL("../../src/locales/ru.json", import.meta.url), "utf-8")));
 
 for (const lang of ["ru", "en", "zh", "fr", "kk"]) {

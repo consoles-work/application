@@ -14,6 +14,7 @@ import { useThemePreview } from "../hooks/useThemePreview";
 import type { SettingsTab } from "../types";
 import { GlobalQuickCommandsTab } from "./GlobalQuickCommandsTab";
 import { Toggle } from "./Toggle";
+import { NOTICES_ENABLED_KEY } from "../lib/serverInfo";
 
 // ══════════════════════════════════════
 // SettingsDialog — настройки приложения (Cmd+,)
@@ -621,6 +622,7 @@ function InterfaceTab({
   const uiScale = settings["ui.scale"] ?? "m";
   // Один на обе группы тем — переход из тёмных в светлые не сбрасывает примерку
   const themePreview = useThemePreview((id) => onChange("ui.theme", id));
+  const noticesEnabled = settings[NOTICES_ENABLED_KEY] !== "false";
   const closeToTray = (settings["ui.closeToTray"] ?? "true") === "true";
   const confirmQuit = (settings["ui.confirmQuit"] ?? "true") === "true";
   const [autostartEnabled, setAutostartEnabled] = useState(false);
@@ -755,6 +757,15 @@ function InterfaceTab({
           <Toggle on={autostartEnabled} onClick={() => handleAutostart(!autostartEnabled)} />
         </label>
         <p className="text-2xs text-text-muted mt-1">{t("settings.autostartNote")}</p>
+      </div>
+
+      {/* Уведомления с сайта */}
+      <div>
+        <label className="flex items-center justify-between cursor-pointer">
+          <span className="text-xs font-medium text-text-secondary">{t("settings.notices")}</span>
+          <Toggle on={noticesEnabled} onClick={() => onChange(NOTICES_ENABLED_KEY, String(!noticesEnabled))} />
+        </label>
+        <p className="text-2xs text-text-muted mt-1">{t("settings.noticesNote")}</p>
       </div>
 
       {/* Статистика использования */}
