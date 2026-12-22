@@ -180,6 +180,7 @@
     "cursorBar": "Barre",
     "keySound": "Son des touches",
     "keySoundNote": "Clics de clavier mécanique pendant la saisie dans une console, le wiki, le chat IA et tout autre champ, comme dans l'entraîneur de frappe. Le collage et les commandes rapides restent silencieux. L'entraîneur a son propre réglage",
+    "keySoundVolume": "Volume des clics : {{percent}} %",
     "theme": "Thème",
     "themeRandom": "Aléatoire",
     "themesDark": "Sombres",

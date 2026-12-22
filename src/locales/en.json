@@ -180,6 +180,7 @@
     "cursorBar": "Bar",
     "keySound": "Key sounds",
     "keySoundNote": "Mechanical keyboard clicks as you type in a console, the wiki, AI chat and any other field, same as in the typing trainer. Pasting and quick commands stay silent. The trainer has its own switch",
+    "keySoundVolume": "Click volume: {{percent}}%",
     "theme": "Theme",
     "themeRandom": "Random",
     "themesDark": "Dark",

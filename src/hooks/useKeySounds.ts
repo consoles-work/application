@@ -6,14 +6,17 @@
 //  1. Звучит нажатие клавиши, а не появление текста: вставка, быстрые команды и
 //     вывод терминала молчат.
 //  2. Только там, где можно печатать: горячая клавиша или Enter на кнопке — молча.
-//  3. Настройка читается на каждом нажатии — действует сразу.
+//  3. Настройки (включён, громкость) читаются на каждом нажатии — действуют сразу.
 
 import { useEffect } from "react";
-import { keyPressChar, playKey } from "../lib/typing/sound";
+import { keyPressChar, playKey, setKeyVolume } from "../lib/typing/sound";
 import { useAppStore } from "../stores/appStore";
 
 /** По умолчанию включено. Имя — с тех пор, когда звучала только консоль: сменить — потерять выбор пользователя */
 export const KEY_SOUND_KEY = "terminal.keySound";
+
+/** Громкость щелчков, % — общая с тренажёром печати */
+export const KEY_VOLUME_KEY = "terminal.keySoundVolume";
 
 /** Шаг 2: поля ввода; галочки, ползунки и прочие input без текста — нет */
 const TYPING_TARGET = [
@@ -31,7 +34,12 @@ export function useKeySounds(enabled: boolean) {
 
       if (ch === null || !(e.target instanceof Element) || !e.target.closest(TYPING_TARGET)) return;
 
-      if (useAppStore.getState().settings[KEY_SOUND_KEY] !== "false") playKey(ch);
+      const { settings } = useAppStore.getState();
+
+      if (settings[KEY_SOUND_KEY] === "false") return;
+
+      setKeyVolume(settings[KEY_VOLUME_KEY]);
+      playKey(ch);
     };
 
     // capture: xterm и редактор wiki останавливают всплытие обработанных клавиш

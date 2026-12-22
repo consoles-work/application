@@ -5,6 +5,8 @@ import { getSettings, setSetting } from "../../lib/tauriCommands";
 import { applyTheme, applyUiScale } from "../../lib/themes";
 import { setUsageEnabled } from "../../lib/usageStats";
 import { startTypingStats } from "../../lib/typing/typingStats";
+import { setKeyVolume } from "../../lib/typing/sound";
+import { KEY_VOLUME_KEY } from "../../hooks/useKeySounds";
 import i18n, { DEFAULT_LANGUAGE } from "../../lib/i18n";
 import { PracticeView } from "./PracticeView";
 import { DojoView } from "./DojoView";
@@ -18,7 +20,7 @@ import { DojoView } from "./DojoView";
 //    снова в фокусе — перечитываем (тему могли сменить в главном окне).
 // 2. Статистика (stats.enabled, по умолчанию включена) — typingStats.ts.
 // 3. Вкладки: PRACTICE — тест скорости, LEARN — уроки (необязательная часть).
-//    Звук вкл/выкл — typing.muted.
+//    Звук вкл/выкл — typing.muted; громкость — общая с главным окном.
 // Данных из дерева, wiki и чатов окно не читает — пароль на вход его не касается.
 
 type Tab = "practice" | "learn";
@@ -39,6 +41,7 @@ export function TypingWindow() {
           applyUiScale(s["ui.scale"]);
           i18n.changeLanguage(s["ui.language"] ?? DEFAULT_LANGUAGE);
           setUsageEnabled(s["stats.enabled"] !== "false");
+          setKeyVolume(s[KEY_VOLUME_KEY]);
           setSettings(s);
         })
         .catch((e) => {

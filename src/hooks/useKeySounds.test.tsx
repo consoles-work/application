@@ -5,9 +5,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores/appStore";
 import { useKeySounds } from "./useKeySounds";
 
-const sound = vi.hoisted(() => ({ playKey: vi.fn() }));
+const sound = vi.hoisted(() => ({ playKey: vi.fn(), setKeyVolume: vi.fn() }));
 
-vi.mock("../lib/typing/sound", async (original) => ({ ...(await original<typeof import("../lib/typing/sound")>()), playKey: sound.playKey }));
+vi.mock("../lib/typing/sound", async (original) => ({ ...(await original<typeof import("../lib/typing/sound")>()), playKey: sound.playKey, setKeyVolume: sound.setKeyVolume }));
 
 function Fields({ enabled = true }: { enabled?: boolean }) {
   useKeySounds(enabled);
@@ -72,4 +72,15 @@ it("вставка молчит; настройка действует сраз�
   rerender(<Fields enabled={false} />);
 
   expect(press(input)).toBe(0);
+});
+
+it("громкость из настройки передаётся перед каждым щелчком", () => {
+  render(<Fields />);
+
+  const input = screen.getByLabelText("input");
+
+  useAppStore.setState({ settings: { "terminal.keySoundVolume": "250" } });
+  press(input);
+
+  expect(sound.setKeyVolume).toHaveBeenLastCalledWith("250");
 });
