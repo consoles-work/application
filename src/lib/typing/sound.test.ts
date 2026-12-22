@@ -1,6 +1,6 @@
-// Звук клавиш: на что отвечает терминал и засыпание аудиовыхода (docs/TESTING.md, F-TY-13, F-TY-14)
+// Звук клавиш: на что отвечает терминал и засыпание аудиовыхода (docs/TESTING.md, F-TY-13, F-TY-14, F-TY-16)
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { keyPressChar, playKey } from "./sound";
+import { keyPressChar, keyVolume, playKey } from "./sound";
 
 const press = (key: string, more: Partial<KeyboardEvent> = {}) => keyPressChar({ type: "keydown", key, metaKey: false, repeat: false, ...more });
 
@@ -76,5 +76,35 @@ describe("playKey", () => {
 
     expect(ctx.resume).toHaveBeenCalledTimes(1);
     expect(started).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("громкость", () => {
+  // F-TY-16
+  it("пусто и мусор — 100 %, за границами — граница", () => {
+    expect([undefined, "", "abc", "150", "0", "-5", "1000"].map(keyVolume)).toEqual([100, 100, 100, 150, 10, 10, 300]);
+  });
+
+  it("заданная до первого нажатия применяется при создании выхода, смена — сразу", async () => {
+    vi.resetModules();
+
+    const node = { gain: { value: 0 }, connect: vi.fn() };
+
+    vi.stubGlobal("AudioContext", function () {
+      return { state: "running", destination: {}, createGain: () => node, decodeAudioData: async () => ({}) };
+    });
+
+    vi.stubGlobal("fetch", async () => ({ arrayBuffer: async () => new ArrayBuffer(0) }));
+
+    const sound = await import("./sound");
+
+    sound.setKeyVolume("200");
+    sound.playKey("a");
+
+    expect(node.gain.value).toBeCloseTo(1.2);
+
+    sound.setKeyVolume(undefined);
+
+    expect(node.gain.value).toBeCloseTo(0.6);
   });
 });

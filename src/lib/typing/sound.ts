@@ -8,6 +8,7 @@
 //  2. Каждое нажатие — новый AudioBufferSourceNode: звуки накладываются без задержки.
 //  3. Пауза в наборе — аудиовыход засыпает до следующего нажатия: терминал открыт
 //     весь день, а работающий AudioContext держит звуковое устройство занятым.
+//  Громкость — в процентах от базовой (setKeyVolume), общая для окна.
 //  Не загрузилось — набор идёт молча.
 
 import key0 from "../../assets/typing-sounds/key_0.wav?url";
@@ -26,7 +27,11 @@ const SPECIAL_URLS: Record<Exclude<SoundKey, "key">, string> = { space, backspac
 
 const SPECIAL_CHARS: Record<string, SoundKey> = { " ": "space", "\b": "backspace", "\n": "enter" };
 
-const VOLUME = 0.6;
+/** Усиление записей при громкости 100 % */
+const BASE_GAIN = 0.6;
+
+/** Границы громкости, %. Выше 300 самая громкая запись (Backspace) начала бы обрезаться */
+export const KEY_VOLUME = { min: 10, max: 300, step: 10, default: 100 } as const;
 
 /** Клавиши, которые сами ничего не набирают */
 const SILENT_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn"]);
@@ -39,6 +44,7 @@ const IDLE_SUSPEND_MS = 10_000;
 
 let ctx: AudioContext | null = null;
 let gain: GainNode | null = null;
+let volume: number = KEY_VOLUME.default;
 let keyBuffers: AudioBuffer[] = [];
 const specialBuffers: Partial<Record<SoundKey, AudioBuffer>> = {};
 let lastVariant = -1;
@@ -61,6 +67,26 @@ export function playKey(ch: string) {
   src.start();
 
   suspendWhenIdle();
+}
+
+/** Значение настройки → проценты: пусто или не число — по умолчанию, за границами — граница */
+export function keyVolume(raw: string | undefined): number {
+  const percent = parseInt(raw ?? "", 10);
+
+  if (Number.isNaN(percent)) return KEY_VOLUME.default;
+
+  return Math.min(KEY_VOLUME.max, Math.max(KEY_VOLUME.min, percent));
+}
+
+/** Действует со следующего щелчка; можно звать до первого нажатия */
+export function setKeyVolume(raw: string | undefined) {
+  volume = keyVolume(raw);
+
+  if (gain) gain.gain.value = gainValue();
+}
+
+function gainValue(): number {
+  return (BASE_GAIN * volume) / 100;
 }
 
 /**
@@ -87,7 +113,7 @@ function ensureLoaded(): boolean {
   try {
     ctx = new AudioContext();
     gain = ctx.createGain();
-    gain.gain.value = VOLUME;
+    gain.gain.value = gainValue();
     gain.connect(ctx.destination);
   } catch (e) {
     console.warn("typing sound", e);

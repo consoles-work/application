@@ -15,7 +15,7 @@ import type { SettingsTab } from "../types";
 import { GlobalQuickCommandsTab } from "./GlobalQuickCommandsTab";
 import { Toggle } from "./Toggle";
 import { NOTICES_ENABLED_KEY } from "../lib/serverInfo";
-import { KEY_SOUND_KEY } from "../hooks/useKeySounds";
+import { KeySoundSetting } from "./KeySoundSetting";
 
 // ══════════════════════════════════════
 // SettingsDialog — настройки приложения (Cmd+,)
@@ -621,7 +621,6 @@ function InterfaceTab({
   // Один на обе группы тем — переход из тёмных в светлые не сбрасывает примерку
   const themePreview = useThemePreview((id) => onChange("ui.theme", id));
   const noticesEnabled = settings[NOTICES_ENABLED_KEY] !== "false";
-  const keySound = settings[KEY_SOUND_KEY] !== "false";
   const closeToTray = (settings["ui.closeToTray"] ?? "true") === "true";
   const confirmQuit = (settings["ui.confirmQuit"] ?? "true") === "true";
   const [autostartEnabled, setAutostartEnabled] = useState(false);
@@ -759,13 +758,7 @@ function InterfaceTab({
       </div>
 
       {/* Звук клавиш */}
-      <div>
-        <label className="flex items-center justify-between cursor-pointer">
-          <span className="text-xs font-medium text-text-secondary">{t("settings.keySound")}</span>
-          <Toggle on={keySound} onClick={() => onChange(KEY_SOUND_KEY, String(!keySound))} />
-        </label>
-        <p className="text-2xs text-text-muted mt-1">{t("settings.keySoundNote")}</p>
-      </div>
+      <KeySoundSetting settings={settings} onChange={onChange} />
 
       {/* Уведомления с сайта */}
       <div>

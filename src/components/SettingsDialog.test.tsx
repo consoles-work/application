@@ -10,6 +10,10 @@ import { callsOf, fakeBackend, type Handler, type IpcCall } from "../test/ipc";
 import type { QuickCommand } from "../types";
 import { SettingsDialog } from "./SettingsDialog";
 
+const sound = vi.hoisted(() => ({ playKey: vi.fn() }));
+
+vi.mock("../lib/typing/sound", async (original) => ({ ...(await original<typeof import("../lib/typing/sound")>()), playKey: sound.playKey }));
+
 const initial = useAppStore.getState();
 
 const store = () => useAppStore.getState();
@@ -172,6 +176,22 @@ describe("звук клавиш", () => {
     await waitFor(() => expect(callsOf(calls, "set_setting")).toEqual([{ key: "terminal.keySound", value: "false" }]));
 
     expect(store().settings["terminal.keySound"]).toBe("false");
+
+    // Выключен — ползунка громкости нет
+    expect(screen.queryByRole("slider", { name: /Громкость щелчков/ })).toBeNull();
+  });
+
+  it("ползунок громкости сохраняет значение и играет пробный щелчок", async () => {
+    const calls = setup();
+
+    render(<SettingsDialog initialTab="interface" onClose={vi.fn()} onOpenAbout={vi.fn()} />);
+
+    fireEvent.change(screen.getByRole("slider", { name: "Громкость щелчков: 100%" }), { target: { value: "180" } });
+
+    await waitFor(() => expect(callsOf(calls, "set_setting")).toEqual([{ key: "terminal.keySoundVolume", value: "180" }]));
+
+    expect(sound.playKey).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("slider", { name: "Громкость щелчков: 180%" })).toHaveValue("180");
   });
 });
 
