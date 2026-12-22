@@ -1,4 +1,4 @@
-// Сквозные сценарии интерфейса (docs/TESTING.md, раздел 6.1, E2E-UI-01…08)
+// Сквозные сценарии интерфейса (docs/TESTING.md, раздел 6.1, E2E-UI-01…12)
 import { readFileSync } from "node:fs";
 import { backendCalls, expect, openApp, seedTree, sshConsole, test, treeRow } from "./fixtures";
 
@@ -188,6 +188,88 @@ test("E2E-UI-10: сведения с сайта — уведомление за�
 
   await expect(page.getByRole("img", { name: "QR-код адреса" })).toBeInViewport({ ratio: 1 });
   await expect(page.getByText("Важная новость")).toBeHidden();
+});
+
+test("E2E-UI-11: уведомления — на чистой базе одна карточка, новое показывается, список в «колокольчике» работает без сети", async ({ page }) => {
+  const INFO = "https://consoles.work/app/v1/info";
+
+  const old = Array.from({ length: 10 }, (_, i) => ({ id: `n${i}`, date: "2026-12-20T10:00:00Z", title: { en: `News ${i}`, ru: `Новость ${i}` }, text: { en: "Text", ru: "Текст" } }));
+  const fresh = { id: "fresh", date: "2026-12-22T10:00:00Z", level: "warning", title: { en: "Only English" }, text: { en: "English text" } };
+
+  const card = page.getByRole("status");
+  const list = page.getByRole("dialog", { name: "Уведомления" });
+
+  await openApp(page, {}, { notices: old });
+
+  await expect(card).toContainText("Новость 0");
+  await expect(card).toContainText("20 декабря 2026");
+
+  // Карточка в правом нижнем углу, тост рядом с ней, а не поверх
+  await page.evaluate(async (store) => (await import(store)).useAppStore.getState().showToast("info", "Проверочный тост"), "/src/stores/appStore.ts");
+
+  const toast = page.getByText("Проверочный тост").locator("..");
+
+  await expect(toast).toBeVisible();
+
+  const [cardBox, toastBox] = [(await card.boundingBox())!, (await toast.boundingBox())!];
+
+  expect(Math.round(cardBox.x + cardBox.width)).toBe(1400 - 16);
+  expect(Math.round(cardBox.y + cardBox.height)).toBe(900 - 16);
+  expect(toastBox.x + toastBox.width).toBeLessThan(cardBox.x);
+
+  await card.getByTitle("Закрыть").click();
+
+  await expect(card).toBeHidden();
+
+  // Пришло 11-е
+  await page.route(INFO, (route) => route.fulfill({ json: { notices: [fresh, ...old.slice(0, 9)] }, headers: { "Access-Control-Allow-Origin": "*" } }));
+
+  await page.reload();
+
+  await expect(card).toContainText("Only English");
+
+  await page.getByRole("button", { name: "Непрочитанных уведомлений — 1" }).click();
+
+  await expect(card).toBeHidden();
+  await expect(list.getByRole("listitem")).toHaveCount(10);
+  await expect(list.locator("[data-unread]")).toHaveCount(1);
+  await expect(list).toBeInViewport({ ratio: 1 });
+
+  await page.keyboard.press("Escape");
+
+  await expect(list).toBeHidden();
+
+  // Перезапуск без сети: список на месте, непрочитанных нет
+  await page.route(INFO, (route) => route.abort());
+
+  await page.reload();
+
+  await page.getByRole("button", { name: "Уведомления", exact: true }).click();
+
+  await expect(list.getByRole("listitem")).toHaveCount(10);
+  await expect(list.locator("[data-unread]")).toHaveCount(0);
+});
+
+test("E2E-UI-12: заголовок окна — панели и инструменты слева, статистика, уведомления и настройки справа", async ({ page }) => {
+  // Самое узкое окно приложения (minWidth)
+  await page.setViewportSize({ width: 800, height: 600 });
+
+  await openApp(page);
+
+  const buttons = page.locator(".drag-region button");
+
+  await expect(buttons).toHaveCount(9);
+
+  const boxes = await buttons.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
+
+  const typing = await page.locator(".drag-region button:has(.lucide-keyboard)").boundingBox();
+  const stats = await page.getByTitle("Статистика", { exact: false }).first().boundingBox();
+
+  // Порядок слева направо без наложений; просвет между группами — после тренажёра
+  expect(boxes.every((b, i) => i === 0 || b.left >= boxes[i - 1].right)).toBe(true);
+  expect(typing!.x + typing!.width).toBeLessThan(400);
+  expect(stats!.x).toBeGreaterThan(600);
+  expect(boxes[8].right).toBeLessThanOrEqual(800);
 });
 
 const LOCALE_SECTIONS = Object.keys(JSON.parse(readFileSync(new URL("../../src/locales/ru.json", import.meta.url), "utf-8")));

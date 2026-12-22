@@ -12,29 +12,40 @@ import { SITE_URL } from "./appInfo";
 //  2. Разбираем по частям: чего нет или что испорчено, того не показываем,
 //     остальное работает. Старая программа обязана пережить новый ответ сайта.
 //
-// Уведомление показывается, если его не закрывали, срок не вышел и оно
-// адресовано этой версии программы.
+// Уведомления:
+//  - Подходят те, у которых срок не вышел и которые адресованы этой версии
+//    программы. Непрочитанные — подходящие, которых пользователь ещё не закрыл.
+//  - Первый удачный ответ в жизни программы: непрочитанным остаётся только самое
+//    новое, иначе новый пользователь закрывал бы подряд всю историю.
+//  - Последний ответ хранится таким, каким пришёл, и разбирается при чтении:
+//    обновлённая программа увидит в нём и те поля, которых раньше не знала.
 
 export const NOTICES_ENABLED_KEY = "notices.enabled";
+/** id прочитанных; настройки нет — удачных ответов ещё не было */
 export const NOTICES_DISMISSED_KEY = "notices.dismissed";
+/** Уведомления последнего удачного ответа, как их отдал сайт */
+export const NOTICES_CACHE_KEY = "notices.cache";
 
 const INFO_URL = `${SITE_URL}/app/v1/info`;
 
 /** Шаг 1: сколько ждём ответа сайта */
 const TIMEOUT_MS = 10_000;
 
-/** Сколько закрытых уведомлений помним — чтобы настройка не росла вечно */
+/** Сколько прочитанных уведомлений помним — чтобы настройка не росла вечно */
 const DISMISSED_LIMIT = 100;
 
 export interface ServerInfo {
   app: { version: string; downloadUrl: string; changelogUrl: string } | null;
   /** null — сбор на разработку выключен на сайте */
   donate: { address: string; network: string; currencies: string[] } | null;
-  notices: Notice[];
+  /** Как пришли; разбирает parseNotices */
+  rawNotices: unknown[];
 }
 
 export interface Notice {
   id: string;
+  /** Момент публикации, ISO 8601; пусто — неизвестен */
+  date: string;
   level: "info" | "warning";
   title: LocalizedText;
   text: LocalizedText;
@@ -77,8 +88,17 @@ export function parseServerInfo(raw: unknown): ServerInfo {
     donate: str(donate.address)
       ? { address: str(donate.address), network: str(donate.network), currencies: list(donate.currencies).map(str).filter(Boolean) }
       : null,
-    notices: list(info.notices).map(parseNotice).filter((n) => n !== null),
+    rawNotices: list(info.notices),
   };
+}
+
+export function parseNotices(raw: unknown[]): Notice[] {
+  return raw.map(parseNotice).filter((n) => n !== null);
+}
+
+/** Уведомления из NOTICES_CACHE_KEY; настройки нет или она испорчена — пусто */
+export function parseNoticesCache(raw: string | undefined): Notice[] {
+  return parseNotices(jsonList(raw));
 }
 
 /** Первая версия новее второй; неразборчивую версию новой не считаем */
@@ -93,36 +113,33 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   return diff > 0;
 }
 
-/** Уведомления, которые пора показать, в порядке сайта */
-export function visibleNotices(notices: Notice[], dismissed: string[], appVersion: string, now: number): Notice[] {
-  return notices.filter(
-    (n) =>
-      !dismissed.includes(n.id) &&
-      !isExpired(n.until, now) &&
-      !isNewerVersion(n.minVersion, appVersion) &&
-      !isNewerVersion(appVersion, n.maxVersion)
-  );
+/** Уведомления для этой версии программы с невышедшим сроком, в порядке сайта (новые первыми) */
+export function suitableNotices(notices: Notice[], appVersion: string, now: number): Notice[] {
+  return notices.filter((n) => !isExpired(n.until, now) && !isNewerVersion(n.minVersion, appVersion) && !isNewerVersion(appVersion, n.maxVersion));
 }
 
-/** Текст на языке интерфейса, иначе английский, иначе какой есть */
-export function localized(text: LocalizedText, lang: string): string {
-  return text[lang] ?? text.en ?? Object.values(text)[0] ?? "";
+/** Первый удачный ответ: id, которые сразу считаются прочитанными, — все, кроме самого нового из подходящих */
+export function readOnFirstRun(notices: Notice[], appVersion: string, now: number): string[] {
+  const newest = suitableNotices(notices, appVersion, now)[0];
+
+  return notices.map((n) => n.id).filter((id) => id !== newest?.id);
+}
+
+/** Заголовок и текст на одном языке: интерфейса, иначе английский, иначе какой есть у заголовка */
+export function noticeContent(notice: Notice, lang: string): { title: string; text: string } {
+  const shown = [lang, "en", ...Object.keys(notice.title)].find((l) => notice.title[l]) ?? "en";
+
+  return { title: notice.title[shown] ?? "", text: notice.text[shown] ?? "" };
 }
 
 export function parseDismissed(raw: string | undefined): string[] {
-  if (!raw) return [];
-
-  try {
-    return list(JSON.parse(raw)).map(str).filter(Boolean);
-  } catch {
-    return [];
-  }
+  return jsonList(raw).map(str).filter(Boolean);
 }
 
-export function addDismissed(raw: string | undefined, id: string): string {
-  const others = parseDismissed(raw).filter((d) => d !== id);
+export function addDismissed(raw: string | undefined, ids: string[]): string {
+  const others = parseDismissed(raw).filter((d) => !ids.includes(d));
 
-  return JSON.stringify([...others, id].slice(-DISMISSED_LIMIT));
+  return JSON.stringify([...others, ...ids].slice(-DISMISSED_LIMIT));
 }
 
 // ── Детали ──
@@ -137,6 +154,7 @@ function parseNotice(raw: unknown): Notice | null {
 
   return {
     id,
+    date: isoDate(n.date),
     level: n.level === "warning" ? "warning" : "info",
     title,
     text: parseText(n.text),
@@ -151,6 +169,13 @@ function parseText(raw: unknown): LocalizedText {
   if (typeof raw === "string") return raw ? { en: raw } : {};
 
   return Object.fromEntries(Object.entries(record(raw)).flatMap(([lang, text]) => (str(text) ? [[lang, str(text)]] : [])));
+}
+
+/** Не похоже на ISO 8601 — пусто: Date.parse сам по себе принимает и «5» */
+function isoDate(raw: unknown): string {
+  const date = str(raw);
+
+  return /^\d{4}-\d{2}-\d{2}T/.test(date) && !Number.isNaN(Date.parse(date)) ? date : "";
 }
 
 /** Срок не указан или не разобрался (NaN) — бессрочно */
@@ -171,6 +196,17 @@ function record(raw: unknown): Record<string, unknown> {
 
 function list(raw: unknown): unknown[] {
   return Array.isArray(raw) ? raw : [];
+}
+
+/** Список из JSON-настройки; её нет или она испорчена — пустой */
+function jsonList(raw: string | undefined): unknown[] {
+  if (!raw) return [];
+
+  try {
+    return list(JSON.parse(raw));
+  } catch {
+    return [];
+  }
 }
 
 function str(raw: unknown): string {

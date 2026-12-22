@@ -1,6 +1,17 @@
 // Сведения с сайта: разбор ответа, версии, отбор уведомлений (docs/TESTING.md, F-SI-*)
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addDismissed, fetchServerInfo, isNewerVersion, localized, parseDismissed, parseServerInfo, visibleNotices } from "./serverInfo";
+import {
+  addDismissed,
+  fetchServerInfo,
+  isNewerVersion,
+  noticeContent,
+  parseDismissed,
+  parseNotices,
+  parseNoticesCache,
+  parseServerInfo,
+  readOnFirstRun,
+  suitableNotices,
+} from "./serverInfo";
 
 // Настоящий ответ сайта от 2026-12-22
 const RESPONSE = {
@@ -12,7 +23,9 @@ const RESPONSE = {
   donate: { address: "TC81D5STPSxtYyWg13vb95ozJviLoveyoU", network: "TRC20", currencies: ["USDT", "TRX"] },
 };
 
-const notices = (...raw: unknown[]) => parseServerInfo({ notices: raw }).notices;
+const notices = (...raw: unknown[]) => parseNotices(parseServerInfo({ notices: raw }).rawNotices);
+
+const NOW = Date.parse("2026-12-22T00:00:00Z");
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -21,22 +34,22 @@ afterEach(() => {
 
 describe("разбор ответа", () => {
   // F-SI-01
-  it("ответ сайта; уведомлений в нём пока нет", () => {
+  it("ответ сайта без уведомлений", () => {
     expect(parseServerInfo(RESPONSE)).toEqual({
       app: { version: "0.2.0", downloadUrl: RESPONSE.app.download_url, changelogUrl: RESPONSE.app.changelog_url },
       donate: RESPONSE.donate,
-      notices: [],
+      rawNotices: [],
     });
   });
 
   // F-SI-02
   it("чего нет или что испорчено — пропускается, остальное остаётся", () => {
     expect(parseServerInfo({ ...RESPONSE, donate: null }).donate).toBeNull();
-    expect(parseServerInfo({ app: "x", donate: { address: 5 }, notices: {} })).toEqual({ app: null, donate: null, notices: [] });
-    expect(parseServerInfo(null)).toEqual({ app: null, donate: null, notices: [] });
+    expect(parseServerInfo({ app: "x", donate: { address: 5 }, notices: {} })).toEqual({ app: null, donate: null, rawNotices: [] });
+    expect(parseServerInfo(null)).toEqual({ app: null, donate: null, rawNotices: [] });
 
     expect(notices(null, "x", { id: "no-title" }, { title: "без id" }, { id: "ok", title: "Hi", level: "unknown" })).toEqual([
-      { id: "ok", level: "info", title: { en: "Hi" }, text: {}, url: "", minVersion: "", maxVersion: "", until: "" },
+      { id: "ok", date: "", level: "info", title: { en: "Hi" }, text: {}, url: "", minVersion: "", maxVersion: "", until: "" },
     ]);
   });
 });
@@ -52,10 +65,9 @@ it("версии сравниваются числами; неразборчив
 });
 
 // F-SI-04
-it("уведомления: закрытые, просроченные и для других версий не показываются", () => {
+it("уведомления: просроченные и для других версий не подходят", () => {
   const all = notices(
     { id: "plain", title: "a" },
-    { id: "closed", title: "a" },
     { id: "expired", title: "a", until: "2026-12-01T00:00:00Z" },
     { id: "actual", title: "a", until: "2027-01-01T00:00:00Z" },
     { id: "old-only", title: "a", max_version: "0.1.9" },
@@ -64,30 +76,58 @@ it("уведомления: закрытые, просроченные и для
     { id: "from-this", title: "a", min_version: "0.2.0" }
   );
 
-  const visible = visibleNotices(all, ["closed"], "0.2.0", Date.parse("2026-12-22T00:00:00Z"));
-
-  expect(visible.map((n) => n.id)).toEqual(["plain", "actual", "up-to-this", "from-this"]);
+  expect(suitableNotices(all, "0.2.0", NOW).map((n) => n.id)).toEqual(["plain", "actual", "up-to-this", "from-this"]);
 });
 
 // F-SI-05
-it("текст: язык интерфейса → английский → какой есть", () => {
-  expect(localized({ en: "Hi", ru: "Привет" }, "ru")).toBe("Привет");
-  expect(localized({ en: "Hi", ru: "Привет" }, "kk")).toBe("Hi");
-  expect(localized({ ru: "Привет" }, "kk")).toBe("Привет");
-  expect(localized({}, "kk")).toBe("");
+it("заголовок и текст — на одном языке: интерфейса → английский → какой есть", () => {
+  const content = (title: unknown, text: unknown, lang: string) => noticeContent(notices({ id: "a", title, text })[0], lang);
+
+  const both = { en: "Hi", ru: "Привет" };
+
+  expect(content(both, both, "ru")).toEqual({ title: "Привет", text: "Привет" });
+  expect(content(both, both, "kk")).toEqual({ title: "Hi", text: "Hi" });
+  expect(content({ ru: "Привет" }, both, "kk")).toEqual({ title: "Привет", text: "Привет" });
+
+  // Текста на языке заголовка нет — без текста, а не на другом языке
+  expect(content(both, { ru: "Текст" }, "en")).toEqual({ title: "Hi", text: "" });
+  expect(content(both, { en: "Text" }, "ru")).toEqual({ title: "Привет", text: "" });
 });
 
 // F-SI-06
-it("закрытые: без повторов, не больше ста, битая настройка — пустой список", () => {
-  expect(parseDismissed(addDismissed('["a","b"]', "a"))).toEqual(["b", "a"]);
+it("прочитанные: без повторов, не больше ста, битая настройка — пустой список", () => {
+  expect(parseDismissed(addDismissed('["a","b"]', ["a", "c"]))).toEqual(["b", "a", "c"]);
   expect(parseDismissed("{битое")).toEqual([]);
   expect(parseDismissed(undefined)).toEqual([]);
 
   const many = JSON.stringify(Array.from({ length: 100 }, (_, i) => `n${i}`));
 
-  const next = parseDismissed(addDismissed(many, "last"));
+  const next = parseDismissed(addDismissed(many, ["last"]));
 
   expect([next.length, next[0], next[99]]).toEqual([100, "n1", "last"]);
+});
+
+// F-SI-08
+it("дата публикации: ISO 8601; нет или испорчена — пусто", () => {
+  const dates = [{ date: "2026-12-22T10:00:00Z" }, {}, { date: "вчера" }, { date: "5" }, { date: 5 }, { date: "2026-99-99T10:00:00Z" }];
+
+  expect(notices(...dates.map((d) => ({ id: "a", title: "a", ...d }))).map((n) => n.date)).toEqual(["2026-12-22T10:00:00Z", "", "", "", "", ""]);
+});
+
+// F-SI-09
+it("первый запуск: прочитаны все, кроме самого нового подходящего", () => {
+  const future = { id: "future", title: "a", min_version: "9.0.0" };
+
+  expect(readOnFirstRun(notices(future, { id: "new", title: "a" }, { id: "old", title: "a" }), "0.2.0", NOW)).toEqual(["future", "old"]);
+  expect(readOnFirstRun(notices(future), "0.2.0", NOW)).toEqual(["future"]);
+  expect(readOnFirstRun([], "0.2.0", NOW)).toEqual([]);
+});
+
+// F-SI-10
+it("сохранённый ответ: разбирается как ответ сайта; нет или испорчен — пусто", () => {
+  expect(parseNoticesCache('[{"id":"a","title":"Hi","min_version":"0.1.0"},null]')).toEqual(notices({ id: "a", title: "Hi", min_version: "0.1.0" }));
+  expect(parseNoticesCache("{битое")).toEqual([]);
+  expect(parseNoticesCache(undefined)).toEqual([]);
 });
 
 describe("запрос", () => {

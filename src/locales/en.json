@@ -178,6 +178,8 @@
     "cursorBlock": "Block",
     "cursorUnderline": "Underline",
     "cursorBar": "Bar",
+    "keySound": "Key sounds",
+    "keySoundNote": "Mechanical keyboard clicks as you type in a console, same as in the typing trainer. Pasting and quick commands stay silent",
     "theme": "Theme",
     "themeRandom": "Random",
     "themesDark": "Dark",
@@ -571,6 +573,13 @@
     "copyFailed": "Could not copy: {{error}}"
   },
   "notices": {
+    "title": "Notifications",
+    "unread": "Unread notifications: {{count}}",
+    "empty": "No notifications",
+    "level": {
+      "info": "Regular",
+      "warning": "Important"
+    },
     "more": "Learn more",
     "close": "Close"
   },

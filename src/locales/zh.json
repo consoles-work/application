@@ -178,6 +178,8 @@
     "cursorBlock": "块状",
     "cursorUnderline": "下划线",
     "cursorBar": "竖线",
+    "keySound": "按键音",
+    "keySoundNote": "在控制台中输入时播放机械键盘声音，与打字练习相同。粘贴和快捷命令不发声",
     "theme": "主题",
     "themeRandom": "随机",
     "themesDark": "深色",
@@ -570,6 +572,13 @@
     "copyFailed": "复制失败：{{error}}"
   },
   "notices": {
+    "title": "通知",
+    "unread": "未读通知：{{count}}",
+    "empty": "暂无通知",
+    "level": {
+      "info": "普通",
+      "warning": "重要"
+    },
     "more": "了解更多",
     "close": "关闭"
   },

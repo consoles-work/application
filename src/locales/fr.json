@@ -178,6 +178,8 @@
     "cursorBlock": "Bloc",
     "cursorUnderline": "Souligné",
     "cursorBar": "Barre",
+    "keySound": "Son des touches",
+    "keySoundNote": "Clics de clavier mécanique pendant la saisie dans une console, comme dans l'entraîneur de frappe. Le collage et les commandes rapides restent silencieux",
     "theme": "Thème",
     "themeRandom": "Aléatoire",
     "themesDark": "Sombres",
@@ -571,6 +573,13 @@
     "copyFailed": "Échec de la copie : {{error}}"
   },
   "notices": {
+    "title": "Notifications",
+    "unread": "Notifications non lues : {{count}}",
+    "empty": "Aucune notification",
+    "level": {
+      "info": "Normale",
+      "warning": "Importante"
+    },
     "more": "En savoir plus",
     "close": "Fermer"
   },

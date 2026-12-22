@@ -9,7 +9,11 @@ import { callsOf, dialogAnswer, fakeBackend, type Handler, type IpcCall } from "
 import type { ConsoleConfig } from "../types";
 import { TerminalPanel } from "./TerminalPanel";
 
-const xterm = vi.hoisted(() => ({ terms: [] as { written: string[]; type: (data: string) => void; disposed: boolean }[] }));
+const xterm = vi.hoisted(() => ({ terms: [] as { written: string[]; type: (data: string) => void; key: (e: KeyboardEvent) => boolean; disposed: boolean }[] }));
+
+const sound = vi.hoisted(() => ({ playKey: vi.fn() }));
+
+vi.mock("../lib/typing/sound", async (original) => ({ ...(await original<typeof import("../lib/typing/sound")>()), playKey: sound.playKey }));
 
 const ptyOutput = vi.hoisted(() => ({ listeners: [] as ((e: { payload: { pty_id: number; data: string } }) => void)[] }));
 
@@ -20,7 +24,7 @@ vi.mock("@xterm/xterm", () => ({
     options: Record<string, unknown> = {};
     unicode = { activeVersion: "" };
     buffer = { active: { type: "normal" } };
-    handle = { written: [] as string[], type: (_: string) => {}, disposed: false };
+    handle = { written: [] as string[], type: (_: string) => {}, key: (_: KeyboardEvent) => true, disposed: false };
 
     constructor() {
       xterm.terms.push(this.handle);
@@ -46,7 +50,9 @@ vi.mock("@xterm/xterm", () => ({
     onBinary() {}
     onResize() {}
     onSelectionChange() {}
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(cb: (e: KeyboardEvent) => boolean) {
+      this.handle.key = cb;
+    }
     dispose() {
       this.handle.disposed = true;
     }
@@ -130,6 +136,29 @@ describe("сессия терминала", () => {
     act(() => xterm.terms[0].type("ls\r"));
 
     expect(callsOf(calls, "write_to_pty")).toContainEqual({ ptyId: 1, data: "ls\r" });
+  });
+
+  it("звук — на нажатие клавиши, а не на ввод в сессию; выключается настройкой сразу", async () => {
+    setup([sshConsole({ id: "c1" })]);
+
+    sound.playKey.mockClear();
+
+    render(<TerminalPanel />);
+
+    await open("c1");
+
+    // Вставка приходит в ввод без нажатия клавиши
+    act(() => xterm.terms[0].type("вставленный текст"));
+
+    expect(sound.playKey).not.toHaveBeenCalled();
+
+    expect(xterm.terms[0].key(new KeyboardEvent("keydown", { key: "l" }))).toBe(true);
+    expect(sound.playKey.mock.calls).toEqual([["l"]]);
+
+    act(() => useAppStore.setState({ settings: { "terminal.keySound": "false" } }));
+
+    expect(xterm.terms[0].key(new KeyboardEvent("keydown", { key: "s" }))).toBe(true);
+    expect(sound.playKey).toHaveBeenCalledTimes(1);
   });
 
   it("не запустилась — ошибка красным в самом терминале, переведённая", async () => {

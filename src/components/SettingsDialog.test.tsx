@@ -160,6 +160,21 @@ describe("пароль на вход", () => {
   });
 });
 
+describe("терминал", () => {
+  // F-UI-12
+  it("звук клавиш включён по умолчанию, выключается переключателем", async () => {
+    const calls = setup();
+
+    render(<SettingsDialog initialTab="terminal" onClose={vi.fn()} onOpenAbout={vi.fn()} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Звук клавиш" }));
+
+    await waitFor(() => expect(callsOf(calls, "set_setting")).toEqual([{ key: "terminal.keySound", value: "false" }]));
+
+    expect(store().settings["terminal.keySound"]).toBe("false");
+  });
+});
+
 describe("глобальные быстрые команды", () => {
   // F-UI-07
   it("«Вернуть стандартные» — только недостающие; нечего добавлять — сообщение", async () => {

@@ -4,9 +4,9 @@ import { TreePanel } from "./TreePanel";
 import { TerminalPanel } from "./TerminalPanel";
 import { WikiPanel } from "./WikiPanel";
 import { AiPanel } from "./AiPanel";
+import { NoticesBell } from "./ServerNotices";
 import { useTranslation } from "react-i18next";
 import { Bot, BarChart3, Keyboard, KeyRound, Zap } from "lucide-react";
-import { APP_NAME, SITE_URL, displayUrl, openExternal } from "../lib/appInfo";
 import { GLOBAL_QUICK_VISIBLE_KEY } from "../lib/globalQuickCommands";
 import { openTypingWindow } from "../lib/tauriCommands";
 
@@ -38,9 +38,11 @@ interface LayoutProps {
   onOpenSshKeys?: () => void;
   /** Критичных проблем SSH-ключей — точка у кнопки */
   sshKeysAlert?: number;
+  /** Уведомления с сайта включены — в заголовке колокольчик с их историей */
+  showNotices?: boolean;
 }
 
-export function Layout({ onOpenSettings, onOpenStats, onOpenSshKeys, sshKeysAlert = 0 }: LayoutProps) {
+export function Layout({ onOpenSettings, onOpenStats, onOpenSshKeys, sshKeysAlert = 0, showNotices = false }: LayoutProps) {
   const {
     showTreePanel,
     showWikiPanel,
@@ -111,14 +113,7 @@ export function Layout({ onOpenSettings, onOpenStats, onOpenSshKeys, sshKeysAler
     <div ref={containerRef} className="h-screen flex flex-col bg-surface-0 select-none" style={{ cursor: cursor || undefined }}>
       {/* ── Title bar ── */}
       <div className="h-10 flex items-center px-4 bg-surface-1 border-b border-border drag-region shrink-0">
-        <button
-          onClick={() => openExternal(SITE_URL)}
-          className="text-xs font-semibold text-text-secondary hover:text-accent hover:underline underline-offset-2 no-drag"
-          title={displayUrl(SITE_URL)}
-        >
-          {APP_NAME}
-        </button>
-        <div className="flex-1" />
+        {/* Слева — панели и инструменты */}
         <div className="flex gap-1 no-drag">
           <button
             onClick={toggleTreePanel}
@@ -168,6 +163,10 @@ export function Layout({ onOpenSettings, onOpenStats, onOpenSshKeys, sshKeysAler
           >
             <Keyboard className="w-3 h-3" />
           </button>
+        </div>
+        <div className="flex-1" />
+        {/* Справа — статистика, уведомления, настройки */}
+        <div className="flex gap-1 no-drag">
           {onOpenStats && (
             <button
               onClick={onOpenStats}
@@ -177,6 +176,7 @@ export function Layout({ onOpenSettings, onOpenStats, onOpenSshKeys, sshKeysAler
               <BarChart3 className="w-3 h-3" />
             </button>
           )}
+          {showNotices && <NoticesBell />}
           <button
             onClick={onOpenSettings}
             className="px-2 py-1 rounded text-2xs text-text-muted hover:text-text-secondary"

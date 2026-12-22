@@ -9,7 +9,7 @@ import { useAppStore } from "./stores/appStore";
 import { project, sshConsole, sshReport, workspace } from "./test/fixtures";
 import { callsOf, fakeBackend, type Handler, type IpcCall } from "./test/ipc";
 
-vi.mock("./components/Layout", () => ({ Layout: () => <div>панели</div> }));
+vi.mock("./components/Layout", () => ({ Layout: ({ showNotices }: { showNotices?: boolean }) => <div data-notices={showNotices}>панели</div> }));
 vi.mock("./components/SettingsDialog", () => ({ SettingsDialog: () => <div>окно настроек</div> }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
@@ -113,10 +113,12 @@ describe("уведомления с сайта", () => {
 
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
 
+    expect(screen.getByText("панели")).toHaveAttribute("data-notices", "true");
+
     request.mockRestore();
   });
 
-  it("выключены в настройках — запросов нет", async () => {
+  it("выключены в настройках — ни запросов, ни колокольчика", async () => {
     const request = vi.spyOn(globalThis, "fetch");
 
     setup({ get_settings: { "ui.language": "ru", "notices.enabled": "false" } });
@@ -126,6 +128,7 @@ describe("уведомления с сайта", () => {
     await waitFor(() => expect(store().settings["notices.enabled"]).toBe("false"));
 
     expect(request).not.toHaveBeenCalled();
+    expect(screen.getByText("панели")).toHaveAttribute("data-notices", "false");
 
     request.mockRestore();
   });

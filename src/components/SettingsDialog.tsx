@@ -245,6 +245,7 @@ function TerminalTab({
   const fontFamily = settings["terminal.fontFamily"] ?? "Menlo";
   const scrollback = parseInt(settings["terminal.scrollback"] ?? "5000");
   const cursorStyle = settings["terminal.cursorStyle"] ?? "block";
+  const keySound = settings["terminal.keySound"] !== "false";
 
   return (
     <div className="space-y-4">
@@ -326,6 +327,14 @@ function TerminalTab({
             </button>
           ))}
         </div>
+      </div>
+
+      <div>
+        <label className="flex items-center justify-between cursor-pointer">
+          <span className="text-xs font-medium text-text-secondary">{t("settings.keySound")}</span>
+          <Toggle on={keySound} onClick={() => onChange("terminal.keySound", String(!keySound))} />
+        </label>
+        <p className="text-2xs text-text-muted mt-1">{t("settings.keySoundNote")}</p>
       </div>
     </div>
   );

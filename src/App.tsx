@@ -230,9 +230,11 @@ function MainApp() {
         onOpenStats={statsEnabled ? () => setShowStats(true) : undefined}
         onOpenSshKeys={() => setShowSshKeys(true)}
         sshKeysAlert={sshCritical}
+        showNotices={noticesEnabled}
       />
-      <ToastContainer />
+      {/* Раньше тостов: по ней они сдвигаются (Toast.tsx) */}
       {noticesEnabled && <ServerNotices />}
+      <ToastContainer />
       {showPalette && <CommandPalette onClose={() => setShowPalette(false)} />}
       {showGlobalSearch && <GlobalSearch onClose={() => setShowGlobalSearch(false)} />}
       {settingsDialog && (
