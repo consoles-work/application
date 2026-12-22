@@ -1,4 +1,4 @@
-// Сведения с сайта в интерфейсе: «О программе» и всплывающие уведомления (docs/TESTING.md, F-UI-22, 23, 25, 26)
+// Сведения с сайта в интерфейсе: «О программе» и всплывающие уведомления (docs/TESTING.md, F-UI-22, 23, 25…27)
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -323,5 +323,80 @@ describe("«колокольчик»", () => {
     await userEvent.click(bell());
 
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+  });
+});
+
+// F-UI-27
+describe("опрос сайта во время работы", () => {
+  const MINUTE = 60_000;
+
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  beforeEach(() => void vi.useFakeTimers());
+
+  afterEach(() => void vi.useRealTimers());
+
+  it("каждые 30 минут; новое сообщение показывается без перезапуска; выключили — запросов нет", async () => {
+    answer({ notices: [] });
+
+    const { unmount } = render(<ServerNotices />);
+
+    await pass(29 * MINUTE);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    answer({ notices: [{ id: "a", title: "Fresh" }] });
+
+    await pass(MINUTE);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Fresh")).toBeInTheDocument();
+
+    unmount();
+
+    await pass(60 * MINUTE);
+
+    window.dispatchEvent(new Event("focus"));
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("возврат в окно: срок подошёл, пока таймеры спали, — запрос сразу; не подошёл — нет", async () => {
+    answer({ notices: [] });
+
+    render(<ServerNotices />);
+
+    await pass(0);
+
+    window.dispatchEvent(new Event("focus"));
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // Часы ушли вперёд, таймеры не тикали
+    vi.setSystemTime(Date.now() + 31 * MINUTE);
+
+    window.dispatchEvent(new Event("focus"));
+
+    await pass(0);
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("сайт не ответил — повтор через 5 минут", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    noNetwork();
+
+    render(<ServerNotices />);
+
+    await pass(4 * MINUTE);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    await pass(MINUTE);
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    warn.mockRestore();
   });
 });

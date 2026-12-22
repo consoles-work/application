@@ -179,7 +179,7 @@
     "cursorUnderline": "下划线",
     "cursorBar": "竖线",
     "keySound": "按键音",
-    "keySoundNote": "在控制台中输入时播放机械键盘声音，与打字练习相同。粘贴和快捷命令不发声",
+    "keySoundNote": "在控制台、Wiki、AI 聊天及任何输入框中输入时播放机械键盘声音，与打字练习相同。粘贴和快捷命令不发声。打字练习有单独的开关",
     "theme": "主题",
     "themeRandom": "随机",
     "themesDark": "深色",
@@ -234,7 +234,7 @@
     "agentsClaudeCliNote": "本地引擎：claude 以子进程运行，使用你自己的订阅，无需 API 密钥。工具和外部 MCP 服务器均已禁用。",
     "tabSecurity": "安全",
     "notices": "来自 consoles.work 的通知",
-    "noticesNote": "关于本应用的新闻和重要消息。启动时及每 6 小时从网站请求一个公开文件；不会发送您或您的控制台的任何数据。",
+    "noticesNote": "关于本应用的新闻和重要消息。启动时及每 30 分钟从网站请求一个公开文件；不会发送您或您的控制台的任何数据。",
     "statsEnabled": "使用统计",
     "statsNote": "工作时间、终端输入、快捷命令、打字训练——仅本地保存 30 天。标题栏中的 📊 按钮。",
     "tabQuick": "快捷命令"

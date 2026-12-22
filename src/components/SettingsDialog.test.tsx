@@ -160,12 +160,12 @@ describe("пароль на вход", () => {
   });
 });
 
-describe("терминал", () => {
+describe("звук клавиш", () => {
   // F-UI-12
   it("звук клавиш включён по умолчанию, выключается переключателем", async () => {
     const calls = setup();
 
-    render(<SettingsDialog initialTab="terminal" onClose={vi.fn()} onOpenAbout={vi.fn()} />);
+    render(<SettingsDialog initialTab="interface" onClose={vi.fn()} onOpenAbout={vi.fn()} />);
 
     await userEvent.click(screen.getByRole("button", { name: "Звук клавиш" }));
 

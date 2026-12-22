@@ -11,10 +11,6 @@ import { TerminalPanel } from "./TerminalPanel";
 
 const xterm = vi.hoisted(() => ({ terms: [] as { written: string[]; type: (data: string) => void; key: (e: KeyboardEvent) => boolean; disposed: boolean }[] }));
 
-const sound = vi.hoisted(() => ({ playKey: vi.fn() }));
-
-vi.mock("../lib/typing/sound", async (original) => ({ ...(await original<typeof import("../lib/typing/sound")>()), playKey: sound.playKey }));
-
 const ptyOutput = vi.hoisted(() => ({ listeners: [] as ((e: { payload: { pty_id: number; data: string } }) => void)[] }));
 
 vi.mock("@xterm/xterm", () => ({
@@ -136,29 +132,6 @@ describe("сессия терминала", () => {
     act(() => xterm.terms[0].type("ls\r"));
 
     expect(callsOf(calls, "write_to_pty")).toContainEqual({ ptyId: 1, data: "ls\r" });
-  });
-
-  it("звук — на нажатие клавиши, а не на ввод в сессию; выключается настройкой сразу", async () => {
-    setup([sshConsole({ id: "c1" })]);
-
-    sound.playKey.mockClear();
-
-    render(<TerminalPanel />);
-
-    await open("c1");
-
-    // Вставка приходит в ввод без нажатия клавиши
-    act(() => xterm.terms[0].type("вставленный текст"));
-
-    expect(sound.playKey).not.toHaveBeenCalled();
-
-    expect(xterm.terms[0].key(new KeyboardEvent("keydown", { key: "l" }))).toBe(true);
-    expect(sound.playKey.mock.calls).toEqual([["l"]]);
-
-    act(() => useAppStore.setState({ settings: { "terminal.keySound": "false" } }));
-
-    expect(xterm.terms[0].key(new KeyboardEvent("keydown", { key: "s" }))).toBe(true);
-    expect(sound.playKey).toHaveBeenCalledTimes(1);
   });
 
   it("не запустилась — ошибка красным в самом терминале, переведённая", async () => {

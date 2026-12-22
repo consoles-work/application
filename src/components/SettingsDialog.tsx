@@ -15,12 +15,14 @@ import type { SettingsTab } from "../types";
 import { GlobalQuickCommandsTab } from "./GlobalQuickCommandsTab";
 import { Toggle } from "./Toggle";
 import { NOTICES_ENABLED_KEY } from "../lib/serverInfo";
+import { KEY_SOUND_KEY } from "../hooks/useKeySounds";
 
 // ══════════════════════════════════════
 // SettingsDialog — настройки приложения (Cmd+,)
 // ══════════════════════════════════════
 // Вкладки: данные (файл БД), терминал, интерфейс, агенты (AI), безопасность,
-// глобальные быстрые команды (её таблице окно даёт больше ширины). Окно можно
+// глобальные быстрые команды. Верх окна закреплён, ширина у вкладок одна: при
+// переключении меняется только низ, сами вкладки не прыгают. Окно можно
 // открыть сразу на нужной вкладке — например, ПКМ по глобальной кнопке под
 // терминалом открывает быстрые команды на правке этой кнопки.
 // Любая настройка сохраняется сразу при изменении: сначала в БД, затем в стор
@@ -94,14 +96,10 @@ export function SettingsDialog({ initialTab = "data", initialEditId, onClose, on
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] bg-black/50"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
     >
-      <div
-        className={`bg-surface-1 border border-border rounded-xl shadow-2xl max-h-[80vh] flex flex-col ${
-          tab === "quick" ? "w-[780px] max-w-[95vw]" : "w-[640px] max-w-[95vw]"
-        }`}
-      >
+      <div className="bg-surface-1 border border-border rounded-xl shadow-2xl w-[780px] max-w-[95vw] max-h-[80vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-border shrink-0">
           <h2 className="text-sm font-semibold text-text-primary">{t("settings.title")}</h2>
@@ -245,7 +243,6 @@ function TerminalTab({
   const fontFamily = settings["terminal.fontFamily"] ?? "Menlo";
   const scrollback = parseInt(settings["terminal.scrollback"] ?? "5000");
   const cursorStyle = settings["terminal.cursorStyle"] ?? "block";
-  const keySound = settings["terminal.keySound"] !== "false";
 
   return (
     <div className="space-y-4">
@@ -327,14 +324,6 @@ function TerminalTab({
             </button>
           ))}
         </div>
-      </div>
-
-      <div>
-        <label className="flex items-center justify-between cursor-pointer">
-          <span className="text-xs font-medium text-text-secondary">{t("settings.keySound")}</span>
-          <Toggle on={keySound} onClick={() => onChange("terminal.keySound", String(!keySound))} />
-        </label>
-        <p className="text-2xs text-text-muted mt-1">{t("settings.keySoundNote")}</p>
       </div>
     </div>
   );
@@ -632,6 +621,7 @@ function InterfaceTab({
   // Один на обе группы тем — переход из тёмных в светлые не сбрасывает примерку
   const themePreview = useThemePreview((id) => onChange("ui.theme", id));
   const noticesEnabled = settings[NOTICES_ENABLED_KEY] !== "false";
+  const keySound = settings[KEY_SOUND_KEY] !== "false";
   const closeToTray = (settings["ui.closeToTray"] ?? "true") === "true";
   const confirmQuit = (settings["ui.confirmQuit"] ?? "true") === "true";
   const [autostartEnabled, setAutostartEnabled] = useState(false);
@@ -766,6 +756,15 @@ function InterfaceTab({
           <Toggle on={autostartEnabled} onClick={() => handleAutostart(!autostartEnabled)} />
         </label>
         <p className="text-2xs text-text-muted mt-1">{t("settings.autostartNote")}</p>
+      </div>
+
+      {/* Звук клавиш */}
+      <div>
+        <label className="flex items-center justify-between cursor-pointer">
+          <span className="text-xs font-medium text-text-secondary">{t("settings.keySound")}</span>
+          <Toggle on={keySound} onClick={() => onChange(KEY_SOUND_KEY, String(!keySound))} />
+        </label>
+        <p className="text-2xs text-text-muted mt-1">{t("settings.keySoundNote")}</p>
       </div>
 
       {/* Уведомления с сайта */}

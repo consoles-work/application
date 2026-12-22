@@ -16,6 +16,7 @@ import { loadAllWorkspaces, getSettings, loadAiSessions, createAiSession, isPass
 import { applyTheme, applyUiScale, showTheme, visibleThemeId } from "./lib/themes";
 import { findConsole } from "./lib/tree";
 import { NOTICES_ENABLED_KEY } from "./lib/serverInfo";
+import { useKeySounds } from "./hooks/useKeySounds";
 import { useTranslation } from "react-i18next";
 import i18n, { DEFAULT_LANGUAGE } from "./lib/i18n";
 
@@ -192,6 +193,9 @@ function MainApp() {
   }, []);
 
   useNoAutocorrect();
+
+  // Щелчки клавиш при наборе; до загрузки настроек неизвестно, включены ли они
+  useKeySounds(settingsLoaded);
 
   // «О программе» из меню приложения macOS (app_shell.rs → show_about)
   useEffect(() => {

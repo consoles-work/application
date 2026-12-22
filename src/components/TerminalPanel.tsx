@@ -28,7 +28,6 @@ import {
 } from "../lib/quickCommandParams";
 import { GLOBAL_QUICK_KEY, GLOBAL_QUICK_VISIBLE_KEY, countRun, globalQuickCommands } from "../lib/globalQuickCommands";
 import { trackUsage, trackTerminalInput, METRICS } from "../lib/usageStats";
-import { keyPressChar, playKey } from "../lib/typing/sound";
 import { getThemeById, visibleThemeId, type AppTheme } from "../lib/themes";
 import { findConsole } from "../lib/tree";
 import { isOpenLinkClick, openLink, OPEN_LINK_KEY } from "../lib/links";
@@ -404,10 +403,7 @@ function TerminalView({
     // событие `paste` сам (через скрытый textarea), с поддержкой bracketed-paste.
     // Дублировать её ручным readText→writeToPty нельзя — будет двойная вставка.
     // Только metaKey, чтобы не перехватывать Ctrl+C (SIGINT) в шелле.
-    // Здесь же звук клавиш: в onData приходят ещё вставка и отчёты мыши.
     term.attachCustomKeyEventHandler((e) => {
-      playKeySound(e);
-
       const copy = e.type === "keydown" && e.metaKey && e.key === "c" && term.hasSelection();
 
       if (copy) copyToClipboard(term.getSelection());
@@ -1313,15 +1309,7 @@ function terminalSettings() {
     fontFamily: `${settings["terminal.fontFamily"] ?? "Menlo"}, monospace`,
     scrollback: parseInt(settings["terminal.scrollback"] ?? "5000"),
     cursorStyle: (settings["terminal.cursorStyle"] ?? "block") as "block" | "underline" | "bar",
-    keySound: settings["terminal.keySound"] !== "false",
   };
-}
-
-/** Щелчок нажатой клавиши; настройка читается на каждом нажатии — действует сразу */
-function playKeySound(e: KeyboardEvent) {
-  const ch = keyPressChar(e);
-
-  if (ch !== null && terminalSettings().keySound) playKey(ch);
 }
 
 /** Видимая тема: примеряемая в настройках или выбранная */

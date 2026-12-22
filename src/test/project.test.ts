@@ -1,4 +1,4 @@
-// Проект целиком: версии, CSP, права окон, размер файлов (docs/TESTING.md, F-STAT-05…10)
+// Проект целиком: версии, CSP, права окон, размер файлов (docs/TESTING.md, F-STAT-05…11)
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,6 +91,11 @@ function codeFiles(dir: string, ext: RegExp): string[] {
 function codeLines(path: string): number {
   return read(path).split(/^#\[cfg\(test\)\]\n(?:pub(?:\(crate\))? )?mod /m)[0].trimEnd().split("\n").length;
 }
+
+// F-STAT-11: без плагинов GStreamer внутри AppImage звук клавиш молчит у всех
+it("AppImage собирается с плагинами GStreamer", () => {
+  expect(JSON.parse(read("src-tauri/tauri.conf.json")).bundle.linux.appimage.bundleMediaFramework).toBe(true);
+});
 
 describe("безопасность окна", () => {
   // F-STAT-08: фронт ходит только к AI-провайдерам и на свой сайт (версия, кошелёк, уведомления)

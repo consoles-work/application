@@ -179,7 +179,7 @@
     "cursorUnderline": "Souligné",
     "cursorBar": "Barre",
     "keySound": "Son des touches",
-    "keySoundNote": "Clics de clavier mécanique pendant la saisie dans une console, comme dans l'entraîneur de frappe. Le collage et les commandes rapides restent silencieux",
+    "keySoundNote": "Clics de clavier mécanique pendant la saisie dans une console, le wiki, le chat IA et tout autre champ, comme dans l'entraîneur de frappe. Le collage et les commandes rapides restent silencieux. L'entraîneur a son propre réglage",
     "theme": "Thème",
     "themeRandom": "Aléatoire",
     "themesDark": "Sombres",
@@ -234,7 +234,7 @@
     "agentsClaudeCliNote": "Moteur local : le binaire claude s'exécute en sous-processus avec votre propre abonnement. Aucune clé API requise. Les outils et les serveurs MCP externes sont désactivés.",
     "tabSecurity": "Sécurité",
     "notices": "Notifications de consoles.work",
-    "noticesNote": "Actualités et messages importants sur l'application. Un fichier public est demandé au site au démarrage puis toutes les 6 heures ; aucune donnée sur vous ou vos consoles n'est envoyée.",
+    "noticesNote": "Actualités et messages importants sur l'application. Un fichier public est demandé au site au démarrage puis toutes les 30 minutes ; aucune donnée sur vous ou vos consoles n'est envoyée.",
     "statsEnabled": "Statistiques d’utilisation",
     "statsNote": "Temps de travail, saisie dans le terminal, commandes rapides, entraîneur de frappe — stockés localement 30 jours. Bouton 📊 dans la barre de titre.",
     "tabQuick": "Commandes rapides"

@@ -5,9 +5,12 @@
 // настройках, поэтому карточка, число на колокольчике и список всегда
 // согласованы, а после перезапуска работают и без сети.
 //
-// Запрос — при запуске и дальше раз в несколько часов:
+// Запрос — при запуске и дальше всё время работы, по сроку следующего запроса.
+// Срок сверяется с часами по таймеру и при возврате в окно: после сна или из
+// трея таймеры WebKit могут не тикать, а часы остаются честными.
 //  1. Сайт не ответил — молча: уведомления не повод отвлекать ошибкой,
-//     остаются прежние. Первый запуск при этом ещё впереди.
+//     остаются прежние, повтор раньше обычного (после сна сеть поднимается не
+//     сразу). Первый запуск при этом ещё впереди.
 //  2. Первый удачный ответ — старые сообщения сразу считаются прочитанными.
 //  3. Ответ заменяет прежний: удалённое на сайте исчезает и здесь.
 
@@ -27,7 +30,13 @@ import {
 import { useAppStore } from "../stores/appStore";
 
 /** Как часто спрашивать сайт (срок назван в подсказке настройки, settings.noticesNote) */
-const REFRESH_MS = 6 * 60 * 60 * 1000;
+const REFRESH_MS = 30 * 60_000;
+
+/** Шаг 1: через сколько повторить неудачный запрос */
+const RETRY_MS = 5 * 60_000;
+
+/** Как часто сверять срок с часами */
+const CHECK_MS = 60_000;
 
 /** Подходящие этой версии уведомления, новые первыми, и непрочитанные из них */
 export function useNotices() {
@@ -49,6 +58,7 @@ export function markNoticesRead(ids: string[]) {
 export function useNoticesRefresh() {
   useEffect(() => {
     let stopped = false;
+    let nextAt = 0;
 
     const refresh = async () => {
       const { rawNotices } = await fetchServerInfo();
@@ -65,17 +75,32 @@ export function useNoticesRefresh() {
       saveSetting(NOTICES_CACHE_KEY, JSON.stringify(rawNotices));
     };
 
-    // 1. Ошибка — только в лог.
-    const run = () => void refresh().catch((e) => console.warn("server notices", e));
+    const check = () => {
+      if (Date.now() < nextAt) return;
 
-    run();
+      nextAt = Date.now() + REFRESH_MS;
 
-    const timer = setInterval(run, REFRESH_MS);
+      // 1. Ошибка — только в лог.
+      refresh().catch((e) => {
+        console.warn("server notices", e);
+
+        nextAt = Date.now() + RETRY_MS;
+      });
+    };
+
+    check();
+
+    const timer = setInterval(check, CHECK_MS);
+
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
 
     return () => {
       stopped = true;
 
       clearInterval(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
     };
   }, []);
 }

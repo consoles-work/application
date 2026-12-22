@@ -179,7 +179,7 @@
     "cursorUnderline": "Underline",
     "cursorBar": "Bar",
     "keySound": "Key sounds",
-    "keySoundNote": "Mechanical keyboard clicks as you type in a console, same as in the typing trainer. Pasting and quick commands stay silent",
+    "keySoundNote": "Mechanical keyboard clicks as you type in a console, the wiki, AI chat and any other field, same as in the typing trainer. Pasting and quick commands stay silent. The trainer has its own switch",
     "theme": "Theme",
     "themeRandom": "Random",
     "themesDark": "Dark",
@@ -234,7 +234,7 @@
     "agentsClaudeCliNote": "Local engine: the claude binary runs as a subprocess on your own subscription. No API key needed. Tools and external MCP servers are disabled.",
     "tabSecurity": "Security",
     "notices": "Notifications from consoles.work",
-    "noticesNote": "News and important messages about the app. A public file is requested from the website at startup and every 6 hours; no data about you or your consoles is sent.",
+    "noticesNote": "News and important messages about the app. A public file is requested from the website at startup and every 30 minutes; no data about you or your consoles is sent.",
     "statsEnabled": "Usage statistics",
     "statsNote": "Working time, terminal input, quick commands, typing trainer — stored locally for 30 days. 📊 button in the title bar.",
     "tabQuick": "Quick commands"

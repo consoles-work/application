@@ -1,4 +1,4 @@
-// Сквозные сценарии интерфейса (docs/TESTING.md, раздел 6.1, E2E-UI-01…12)
+// Сквозные сценарии интерфейса (docs/TESTING.md, раздел 6.1, E2E-UI-01…13)
 import { readFileSync } from "node:fs";
 import { backendCalls, expect, openApp, seedTree, sshConsole, test, treeRow } from "./fixtures";
 
@@ -270,6 +270,81 @@ test("E2E-UI-12: заголовок окна — панели и инструм�
   expect(typing!.x + typing!.width).toBeLessThan(400);
   expect(stats!.x).toBeGreaterThan(600);
   expect(boxes[8].right).toBeLessThanOrEqual(800);
+});
+
+test("E2E-UI-13: настройки — при переключении вкладок сами вкладки остаются на месте", async ({ page }) => {
+  await openApp(page);
+
+  await page.getByTitle("Настройки (Cmd+,)").click();
+
+  const tabs = page.locator(".border-b-2");
+
+  await expect(tabs).toHaveCount(6);
+
+  const places = () => tabs.evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map(({ x, y }) => ({ x, y })));
+
+  const before = await places();
+
+  for (const tab of await tabs.all()) {
+    await tab.click();
+    await expect(tab).toHaveClass(/text-accent/);
+
+    expect(await places(), await tab.innerText()).toEqual(before);
+  }
+});
+
+test("E2E-UI-14: звук клавиш — один щелчок на нажатие в поиске, wiki и терминале; выключили — тишина", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __clicks: number };
+    const start = AudioBufferSourceNode.prototype.start;
+
+    w.__clicks = 0;
+
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      w.__clicks++;
+
+      return start.apply(this, args);
+    };
+  });
+
+  await openApp(page, { workspaces: seedTree(sshConsole("c1", "web")) });
+
+  /** Щелчков за набор трёх букв */
+  const clicks = async () => {
+    const count = () => page.evaluate(() => (window as unknown as { __clicks: number }).__clicks);
+    const before = await count();
+
+    await page.keyboard.type("abc", { delay: 30 });
+
+    return (await count()) - before;
+  };
+
+  // Первое нажатие только загружает записи
+  await page.getByRole("button", { name: /Создать страницу/ }).click();
+  await page.locator(".ProseMirror").click();
+  await page.keyboard.type("a");
+
+  await expect.poll(clicks).toBe(3);
+
+  await treeRow(page, "web").click();
+  await page.locator(".xterm").first().click();
+
+  expect(await clicks()).toBe(3);
+
+  await page.keyboard.press("ControlOrMeta+p");
+
+  expect(await clicks()).toBe(3);
+
+  await page.keyboard.press("Escape");
+
+  await page.getByTitle(/Cmd\+,/).click();
+  await page.getByText("Интерфейс", { exact: true }).click();
+  await page.getByRole("button", { name: "Звук клавиш" }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+p");
+
+  expect(await clicks()).toBe(0);
+  await expect(page.locator("input:focus")).toHaveValue("abc");
 });
 
 const LOCALE_SECTIONS = Object.keys(JSON.parse(readFileSync(new URL("../../src/locales/ru.json", import.meta.url), "utf-8")));
